@@ -1,0 +1,20 @@
+[package]
+name = "cylenclar-domain"
+version = "0.1.0"
+edition = "2021"
+description = "Pure domain layer for Cylenclar"
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chrono = { version = "0.4.44", features = ["serde"] }
+chrono-tz = { version = "0.10.4", features = ["serde"] }
+serde = { version = "1.0.228", features = ["derive"] }
+rust_decimal = { version = "1", features = ["serde-str"] }
+uuid = { version = "1.22.0", features = ["v4", "serde", "js"] }
+strum = { version = "0.28.0", features = ["derive"] }
+
+[dev-dependencies]
+rstest = "0.26.1"
+simd-json = "0.14"

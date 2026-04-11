@@ -1,0 +1,84 @@
+[tools]
+node = "lts"
+pnpm = "10.33.0"
+rust = "nightly"
+"npm:wrangler" = "latest"
+"cargo:worker-build" = "latest"
+
+[tasks.dev-frontend]
+description = "Start frontend dev server"
+run = "cd frontend && pnpm dev"
+
+[tasks.dev-backend]
+description = "Start backend dev server"
+run = "cd backend/worker && wrangler dev"
+
+[tasks.build-frontend]
+description = "Build frontend"
+run = "cd frontend && pnpm run build"
+
+[tasks.build-backend]
+description = "Build backend"
+run = "cd backend/worker && worker-build"
+
+[tasks.build]
+description = "Build all"
+depends = ["build-frontend", "build-backend"]
+
+[tasks.test-frontend]
+description = "Run frontend tests"
+run = "cd frontend && pnpm run test:run"
+
+[tasks.test-backend]
+description = "Run backend tests"
+run = "cd backend && cargo test"
+
+[tasks.test]
+description = "Run all tests"
+depends = ["test-frontend", "test-backend"]
+
+[tasks.lint-frontend]
+description = "Lint frontend"
+run = "cd frontend && pnpm run lint"
+
+[tasks.lint-backend]
+description = "Lint backend"
+run = "cd backend && cargo +nightly clippy --all-targets"
+
+[tasks.lint]
+description = "Lint all"
+depends = ["lint-frontend", "lint-backend"]
+
+[tasks.fmt-frontend]
+description = "Format frontend"
+run = "cd frontend && pnpm run fmt"
+
+[tasks.fmt-backend]
+description = "Format backend"
+run = "cd backend && cargo +nightly fmt"
+
+[tasks.fmt]
+description = "Format all"
+depends = ["fmt-frontend", "fmt-backend"]
+
+[tasks.migrate-local]
+description = "Apply pending migrations to local D1"
+run = "cd backend/worker && wrangler d1 migrations apply DB --local"
+
+[tasks.migrate-remote]
+description = "Apply pending migrations to remote D1"
+run = "cd backend/worker && wrangler d1 migrations apply DB --remote"
+
+[tasks.deploy-frontend]
+description = "Build & deploy frontend"
+depends = ["build-frontend"]
+run = "cd frontend && wrangler pages deploy dist --project-name cylenclar"
+
+[tasks.deploy-backend]
+description = "Migrate, build & deploy backend"
+depends = ["migrate-remote"]
+run = "cd backend/worker && worker-build && wrangler deploy"
+
+[tasks.deploy]
+description = "Deploy all"
+depends = ["deploy-frontend", "deploy-backend"]

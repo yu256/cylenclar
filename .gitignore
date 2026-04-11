@@ -1,0 +1,25 @@
+# Dependencies
+target/
+node_modules/
+
+# Build outputs
+dist/
+build/
+
+# Cloudflare
+.wrangler/
+.dev.vars
+backend/worker/wrangler.toml
+
+# Environment (contains personal keys)
+frontend/.env.production
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+*.swp
+*.swo
+*~

@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["domain", "application", "infrastructure", "worker"]
+
+[workspace.package]
+authors = ["yu256"]
+license = "MIT"
+repository = "https://github.com/yu256/Cylenclar"
+
+[patch.crates-io]
+ece-native = { git = "https://github.com/leotaku/web-push-native", rev = "a1e29fc" }

@@ -1,0 +1,61 @@
+{
+  "name": "cylenclar",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hosted calendar app to prevent accidental subscription charges",
+  "license": "MIT",
+  "author": "yu256",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yu256/Cylenclar.git",
+    "directory": "frontend"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsgo -b && vite build",
+    "preview": "vite preview",
+    "fmt": "oxfmt",
+    "lint": "oxlint --type-aware --type-check && pnpm run lint:boundaries",
+    "lint:boundaries": "node scripts/lint-feature-boundaries.mjs",
+    "generate:holidays": "node scripts/generate-holidays.mjs",
+    "test": "vitest",
+    "test:run": "vitest run"
+  },
+  "dependencies": {
+    "@cloudflare/pages-plugin-cloudflare-access": "^1.0.5",
+    "@radix-ui/react-accordion": "^1.2.12",
+    "@radix-ui/react-dialog": "^1.1.15",
+    "@radix-ui/react-label": "^2.1.8",
+    "@radix-ui/react-scroll-area": "^1.2.10",
+    "@radix-ui/react-select": "^2.2.6",
+    "@radix-ui/react-separator": "^1.1.8",
+    "@radix-ui/react-slot": "^1.2.4",
+    "@radix-ui/react-switch": "^1.2.6",
+    "@radix-ui/react-tabs": "^1.1.13",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "jotai": "^2.18.1",
+    "lucide-react": "^0.576.0",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
+    "react-router": "^7.13.1",
+    "tailwind-merge": "^3.5.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.2.1",
+    "@types/node": "^24.12.0",
+    "@types/react": "^19.2.14",
+    "@types/react-dom": "^19.2.3",
+    "@typescript/native-preview": "^7.0.0-dev.20260312.1",
+    "@vitejs/plugin-react": "^5.2.0",
+    "date-holidays": "^3.26.9",
+    "oxfmt": "^0.21.0",
+    "oxlint": "^1.55.0",
+    "oxlint-tsgolint": "^0.11.5",
+    "tailwindcss": "^4.2.1",
+    "vite": "^8.0.0",
+    "vitest": "^4.1.0"
+  },
+  "packageManager": "pnpm@10.33.0"
+}

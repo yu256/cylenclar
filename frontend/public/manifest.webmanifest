@@ -1,0 +1,67 @@
+{
+  "id": "/",
+  "name": "Cylenclar",
+  "short_name": "Cylenclar",
+  "description": "契約と予定のライフサイクルをひとつの流れで見通せるカレンダーアプリ。",
+  "lang": "ja",
+  "dir": "ltr",
+  "start_url": "/calendar",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#faf4ff",
+  "theme_color": "#7b37d6",
+  "categories": ["productivity", "utilities", "finance"],
+  "icons": [
+    {
+      "src": "/app-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/app-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/app-icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/app-icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "カレンダー",
+      "short_name": "カレンダー",
+      "description": "予定と契約をまとめて確認",
+      "url": "/calendar"
+    },
+    {
+      "name": "契約",
+      "short_name": "契約",
+      "description": "契約一覧をすぐ開く",
+      "url": "/contracts"
+    },
+    {
+      "name": "近日予定",
+      "short_name": "近日予定",
+      "description": "直近の予定を確認",
+      "url": "/upcoming"
+    },
+    {
+      "name": "通知",
+      "short_name": "通知",
+      "description": "通知設定を開く",
+      "url": "/settings/notifications"
+    }
+  ]
+}
