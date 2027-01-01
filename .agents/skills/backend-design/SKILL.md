@@ -26,7 +26,7 @@ The response is to **move the judgment to one place**. If every caller must reme
 
 A type enforces the rule we chose, not the correctness of choosing it. Making a mistaken restriction impossible to bypass can make a model less faithful, not better. Start from "what distinction exists in the domain", not only "what bug am I preventing". Real distinctions deserve representation even before a bug demonstrates them. Conversely, a legitimate operation rejected by the model is evidence to repair the model, not a reason to keep it alive with warnings, exceptions, or tests.
 
-**The urge to comment is a design signal.** Before writing "callers must...", try expressing its content in the code's semantics. For example, a repository operation that always needs a user ID can require it in the signature. The point is to remove the distributed obligation, not the prose. For genuine Why/Why-not that cannot reasonably live in a type -- proofs, external constraints, rejected alternatives -- the risk reverses: omitting it loses the grounds of the decision and invites its accidental reversal. Preserve that context rather than treating all comments as decay.
+**The urge to comment is a design signal.** Before writing "callers must...", try expressing its content in the code's semantics. If a query must always run in a user context, require a scoped handle that binds the authenticated user to the query. If a cycle count is meaningful only for a limited phase, put it on that variant. The point is to remove the distributed obligation, not the prose. For genuine Why/Why-not that cannot reasonably live in a type -- proofs, external constraints, rejected alternatives -- the risk reverses: omitting it loses the grounds of the decision and invites its accidental reversal. Preserve that context rather than treating all comments as decay.
 
 ### Modeling is not a stronger dose of machinery
 
@@ -45,21 +45,34 @@ A useful challenge is whether someone could choose a weaker shortcut and still c
 A discriminant plus dependent `Option` fields leaves the relationship to every constructor and consumer. Put exactly the valid data in each variant so handling the distinction also handles its data:
 
 ```rust
-enum CalendarEntry {
-    Ordinary(OrdinaryEvent),
-    Occurrence(ContractOccurrence),
+// This allows both a limited phase without a count and an ongoing one with it.
+struct DurationFields {
+    limited: bool,
+    cycles: Option<u32>,
+}
+
+enum PhaseDuration {
+    Limited { cycles: BillingCycleCount },
+    Ongoing,
 }
 ```
 
 This follows the domain's combinations, not a preference for enums everywhere. Mutually exclusive states belong together; independent state axes stay separate. Fusing independent axes into one status enum either multiplies variants or quietly forbids legal combinations -- the opposite error to exposing combinations the domain forbids.
 
-**Parse, don't validate** moves a stable value check to construction and preserves its result through mutation. Parsing a date confirms that it exists on the calendar. It cannot establish whether the current user owns an event on that date. Check ownership with the relevant context. Runtime checks expressing real business rules are necessary. Repeated checks of established caller obligations suggest that the guarantee was lost.
+**Parse, don't validate** moves a stable value check to construction and preserves its result through mutation. `BillingCycleCount` wraps a nonzero integer. Consumers can rely on a positive count. No single count proves that a schedule has an ongoing phase at the end. `PricingSchedule::new` checks the sequence as a whole and its deserializer goes through the same constructor. An edit that can fail halfway must leave a valid schedule or withhold the incomplete value from callers. Validate mutable facts such as current ownership where that evidence is available. Rechecking facts already guaranteed by the input type suggests the guarantee was lost along the way.
 
 ### Signatures should tell the truth about outcomes
 
-An error branch distributes responsibility just as a comment does: every caller must decide what to do with it. When an owner already establishes the only relation that could fail, advertising that failure creates meaningless handling. Narrow the input and establish the law before removing the `Result`. Replacing errors with `expect` is not the reasoning; an internal assertion is appropriate only for a demonstrated programming invariant.
+An error branch distributes responsibility just as a comment does: every caller must decide what to do with it. When an owner already establishes the only relation that could fail, advertising that failure creates meaningless handling. An arbitrary list of pricing phases can run out. A validated `PricingSchedule` always ends in an ongoing phase, so `amount_at_cycle` can return the amount and currency for any cycle index without an absence case. Narrow the input and establish the law before removing the `Result`. Replacing errors with `expect` is not the reasoning; an internal assertion is appropriate only for a demonstrated programming invariant.
 
-Each branch belongs to the layer that can state what its alternatives mean. A helper reports what it found (`Option` or a small enum); the semantic owner decides whether absence is an error, a default, or a legal state. Accept `Option<T>` when absence means something to the function, and `T` otherwise. Give outcomes beyond success and failure their own vocabulary when the caller must distinguish them.
+Each branch belongs to the layer that can state what its alternatives mean. A helper reports what it found (`Option` or a small enum); the semantic owner decides whether absence is an error, a default, or a legal state. Accept `Option<T>` when absence means something to the function, and `T` otherwise. If an edit can leave a field unchanged, clear it, or set a value, a single `Option<T>` cannot distinguish those three instructions. Likewise, if a caller must distinguish a successful cancellation from a reminder that was already delivered, preserve that distinction in the outcome. For example:
+
+```rust
+enum FieldEdit<T> { Unchanged, Clear, Set(T) }
+enum Cancellation { NotFound, AlreadyDelivered, AlreadyCancelled, Cancelled }
+```
+
+Introduce a distinction only when it changes a decision. If cancelling twice has the same meaning to all callers, they need no separate outcome for the second cancellation.
 
 The distinction is what the caller must decide, not the return type preferred by nearby functions. External or persisted data can still violate what internal construction guarantees; keep those real validation and corruption failures at the boundary that interprets the data.
 
@@ -67,7 +80,29 @@ The distinction is what the caller must decide, not the return type preferred by
 
 Choose representation so the owner can preserve the invariant when its data changes. For example, if a contract determines a billing date, derive that calendar entry from the contract. Allowing an independent edit to that entry would leave two sources for the next billing date.
 
-For uniform traversal, a borrowed view -- such as an iterator of reference variants -- can expose the common operation without weakening the owned types.
+Consider a calendar that allows editing ordinary events while contract occurrences can only be regenerated from contracts. Separate collections let an edit borrow the events mutably while consulting the occurrences through a shared borrow. Keep mutation inside the owner. A combined display needs no independently editable third collection.
+
+```rust
+struct Calendar {
+    events: Vec<OrdinaryEvent>,
+    occurrences: Vec<ContractOccurrence>,
+}
+
+enum Entry<'a> {
+    Event(&'a OrdinaryEvent),
+    Occurrence(&'a ContractOccurrence),
+}
+
+impl Calendar {
+    fn entries(&self) -> impl Iterator<Item = Entry<'_>> + '_ {
+        let Self { events, occurrences } = self;
+        events.iter().map(Entry::Event)
+            .chain(occurrences.iter().map(Entry::Occurrence))
+    }
+}
+```
+
+The iterator borrows both collections for display. Exhaustive destructuring makes a new field prompt a review of this view. Separate collections are useful when different operations maintain different rules. A borrowing error alone is insufficient reason to split a collection.
 
 **Duplicate data is not the same as duplicate authority.** History, projections, indexes, and committed responses may legitimately repeat immutable facts. Trouble begins when copies independently decide the fact or can be supplied inconsistently. Materialization is compatible with one owner when its source, update/rebuild responsibility, and consistency contract are explicit. Removing useful history merely because values repeat loses evidence without removing a competing authority.
 
@@ -75,17 +110,17 @@ For uniform traversal, a borrowed view -- such as an iterator of reference varia
 
 Domain scalars are newtypes, not bare `Uuid`/`String`, because their meaning includes behavior as well as representation. The trait set travels with every value instead of being re-decided at each containing struct or call site. When "a missing settings row behaves as defaults" is a domain rule, `Default` gives that rule one home. `settings.unwrap_or_default()` inherits it; `.map(|s| s.email_enabled).unwrap_or(true)` copies one field's policy and can become wrong when only `Default` changes. Likewise, a canonical textual grammar belongs in the value's `FromStr`/`Display`, not independent parse/format helpers.
 
-Field-wise derives let decisions compose. For example, a secret with a redacted `Debug` implementation can be used in a struct that derives `Debug`. Decide separately whether serialization is necessary and who receives the result.
+Field-wise derives let decisions compose. Consider a private key and a contact address. Both can redact their `Debug` output, so a containing struct can derive `Debug` without exposing either value. A private key may need `Deserialize` for configuration. Omitting `Serialize` prevents ordinary derived serialization of a struct containing that key. A signing adapter can request explicit access to the key. A contact address may need to appear in an authorized response even though it must stay out of logs. Choose the traits for each consumer and enforce authorization before constructing the response.
 
 For the same reason, constructors, public fields and variants, trait impls, conversions, getters, and visibility form one capability surface. A private constructor does not close reconstruction if `Deserialize` exposes another route. Duplication can be harmless for an immutable observation but defeat an intended lifecycle protocol. Neither trait name diagnoses the problem: trace what the value enables, from its source through the actual operation or commit. A claimed bypass must cross a meaningful boundary, not merely resemble one.
 
-Keep escape hatches explicit, named, and greppable. `Deref` and convenience conversions can erase meaning. Narrowing a value requires evidence that establishes the classification.
+Keep escape hatches explicit, named, and greppable, such as `expose_secret()`. `Deref` and convenience conversions can silently erase meaning. A report may legitimately need the raw identifier. Widening an `EventId` to a `NotificationSourceId::OrdinaryEvent` is unconditional. Going back requires matching the variant because a notification can also refer to a contract occurrence. A shared identifier format supplies no evidence about which kind of record the identifier denotes.
 
 Narrowing is correct only if the right behavior still has a path. Identify the actual persistence and use-case consumers before closing construction or reconstruction, and preserve or provide their owner path in the same change. Caller count is evidence, not semantics: a required operation being connected differs from a speculative future API, and a search index can omit callers. Test convenience alone is no production requirement. Move fixtures through the operation that establishes the relevant invariant instead of reopening a shortcut; otherwise tests teach the next implementation the bypass they were meant to avoid.
 
 ## Ownership is API design
 
-**Read the borrow checker's rules in reverse as guarantees available to the design.** Moving a value prevents its old owner from using it; exclusive access constrains simultaneous mutation; owning a resource can couple its cleanup to scope. These are not only memory-safety obstacles to satisfy. `self`, `&self`, and `&mut self` decide what a caller can retain, observe, or change.
+**Read the borrow checker's rules in reverse as guarantees available to the design.** Moving a value prevents its old owner from using it; exclusive access constrains simultaneous mutation; owning a resource can couple its cleanup to scope. These are not only memory-safety obstacles to satisfy. `self`, `&self`, and `&mut self` decide what a caller can retain, observe, or change. Asking `source.source_type()` for the classification of a notification source also removes a decision from the caller. Accepting an ID and a separately chosen source type would let the caller pair an event ID with the contract occurrence label.
 
 The value of consuming a state is not that no partial state ever exists during computation. It is that failure need not leave the caller holding a partial state it can continue to use as valid. When that intermediate state is illegal, an `into_` operation returning `Result<T, E>` can make it unobservable on error, provided it has not escaped through aliases or side effects. With `&mut self`, an early `?` may leave it observable. If the intermediate state is legitimate business progress, model an ordered workflow instead of forcing atomicity. Consuming in-memory state does not roll back external writes.
 
@@ -97,7 +132,21 @@ Ownership friction is a diagnostic signal, like the urge to comment. Trace clone
 
 An abstraction lets consumers rely on what several implementations genuinely share. A private trait with one impl, one concrete caller, and no generic use unifies nothing and substitutes nothing. Its method syntax sends the reader searching for an implementation when a free function in the same file would show the operation directly. Multiple real implementations, a generic consumer including substitution at an actual test boundary, or a useful public extension API can justify a trait. An imagined second implementor that would need a different signature does not establish that common contract.
 
-When types must pair, associated types express the correspondence once instead of making every caller combine independent parameters correctly. Judge the additional complexity by the decisions the signature removes throughout the API.
+When types must pair, associated types express the correspondence once instead of making every caller combine independent parameters correctly. For example, suppose the same operation must load events by `EventId` and contract occurrences by `ContractOccurrenceId`. A generic lookup can require the ID type selected by its source:
+
+```rust
+trait Source {
+    type Id;
+    type Record;
+    fn lookup(&self, id: Self::Id) -> Option<&Self::Record>;
+}
+
+fn find<S: Source>(source: &S, id: S::Id) -> Option<&S::Record> {
+    source.lookup(id)
+}
+```
+
+If the event source sets `Id = EventId`, passing a contract occurrence ID fails to compile at each generic call site. The implementation must still choose the right pairing. If all callers already know their concrete source and share no operation, separate functions with concrete ID types express the same constraint more directly.
 
 Semantic families are discovered from the operations and laws that remain after unjustified capabilities are removed, not imposed because implementations look alike. Several `u64 + checked_next` wrappers can have different owners and authority. Shared implementation machinery need not declare shared meaning. A semantic trait states the common law for consumers; a semantic macro, derive or `macro_rules!`, implements that same-named trait and the capability closure it requires. A macro that merely repeats methods leaves consumers without a common law to rely on and makes accidental extra capabilities harder to distinguish from the contract. Generate standard traits only when the role requires them. Shared instant representation, for example, does not imply `Copy`, `Ord`, or a not-in-the-future rule. Concrete inherent methods may coexist for ergonomics when generated from the same law, not independently reimplemented. New consumers may expose reasons to split a family; its current membership is a conclusion, not an eternal classification.
 
@@ -110,3 +159,14 @@ A stable value invariant is not a permanent certificate of mutable state. Domain
 When a decision requires current facts, another writer can invalidate them between reading and committing. Protect the dependencies that justify the decision, not only the records it modifies: even a no-op can assert that no action is needed on the basis of mutable state. Conversely, guarding facts the decision did not use creates unrelated conflicts without protecting its reasoning. Carry dependencies from the actual resolution path when the final event or response no longer reveals them. Choose the transaction, lock, version check, or constraint that preserves the relation; another proof object is unnecessary when the owner can enforce it directly.
 
 Human and AI interfaces may differ in how they help compose or explain a command, not in the meaning of the command. A weaker raw mutation path creates a second authority for the same business decision, requiring invariants and fixes to be maintained twice. Keep both against the same Application semantics, authorization, and concurrency guarantees; adapt presentation rather than duplicate the business model.
+
+## Find the type that already enforces the rule
+
+Check existing constructors, conversions, and deserializers before creating a parallel representation. A raw value may compile while bypassing the operation that establishes the guarantee. For example, in Cylenclar:
+
+| Requirement | Existing owner | Where to look |
+|---|---|---|
+| A positive number of billing cycles | `BillingCycleCount` | `backend/domain/src/contract.rs` |
+| A nonempty sequence with exactly one ongoing phase, at the end | `PricingSchedule` | `backend/domain/src/contract.rs` |
+| A source kind consistent with its identifier | `NotificationSourceId` | `backend/domain/src/notification.rs` |
+| A deduplication key derived from the source and notification kind | `DedupeKey::for_notification` | `backend/domain/src/notification.rs` |

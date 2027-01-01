@@ -9,6 +9,11 @@ description: >-
 
 A test exists to detect regressions: it fails when the code breaks, and only then. A test can look right to its writer and still be unable to fail, so apply these principles while writing it.
 
+Read the reference for the code under test. Use the examples that match its actual runtime and dependencies.
+
+- [Rust](references/rust.md)
+- [Vitest](references/frontend.md)
+
 ## What a test is for
 
 A test is worth writing when behavior that this repository's code decides could break through a change someone would plausibly make, without anything else noticing.

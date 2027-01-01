@@ -24,7 +24,7 @@ async fn next_pending_reminder(&self, user_id: UserId)
 
 The name and return type already say when the result is absent. Delete the comment.
 
-This doc comment repeats the signature line by line:
+Most of this doc comment repeats the signature:
 
 ```ts
 /**
@@ -33,10 +33,10 @@ This doc comment repeats the signature line by line:
  * @param title The new title.
  * @param updatedAt The current updatedAt timestamp for optimistic locking.
  */
-export function renameEvent(eventId: string, title: string, updatedAt: string): Promise<void>;
+export declare function renameEvent(eventId: string, title: string, updatedAt: string): Promise<void>;
 ```
 
-Only "for optimistic locking" is not in a name. Keep that and delete the rest.
+The names leave one question open. Does `updatedAt` describe the version the caller read, or the time of this edit? Keep the reason and the distinction in one line: `@param updatedAt Timestamp read with the event, used for optimistic locking.`
 
 Keep this Why-not. Splitting by `/` is the obvious rewrite, and it breaks a case the code does not show:
 
