@@ -257,6 +257,250 @@ impl ContractTermsInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushSubscriptionInput {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationPreferencesInput {
+    pub ordinary_event_enabled: bool,
+    pub contract_enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewActionState {
+    Pending,
+    Completed,
+    Paid,
+    Renewed,
+    CancellationDone,
+}
+
+impl From<cylenclar_domain::EventActionState> for ViewActionState {
+    fn from(state: cylenclar_domain::EventActionState) -> Self {
+        match state {
+            cylenclar_domain::EventActionState::Pending => Self::Pending,
+            cylenclar_domain::EventActionState::Completed => Self::Completed,
+        }
+    }
+}
+
+impl From<OccurrenceActionState> for ViewActionState {
+    fn from(state: OccurrenceActionState) -> Self {
+        match state {
+            OccurrenceActionState::Pending => Self::Pending,
+            OccurrenceActionState::Completed => Self::Completed,
+            OccurrenceActionState::Paid => Self::Paid,
+            OccurrenceActionState::Renewed => Self::Renewed,
+            OccurrenceActionState::CancellationDone => Self::CancellationDone,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingItemStatusFilter {
+    Pending,
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PendingItemView {
+    pub title: String,
+    pub source_type: SourceType,
+    pub source_id: String,
+    pub contract_id: Option<ContractId>,
+    pub occurrence_kind: Option<OccurrenceKind>,
+    pub visual_kind: CalendarVisualKind,
+    pub timezone_id: TimezoneId,
+    pub utc_at: UtcDateTime,
+    pub action_state: ViewActionState,
+    pub deep_link: String,
+    pub is_overdue: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarVisualKind {
+    OrdinaryEvent,
+    Deadline,
+    Billing,
+    Renewal,
+    Cancellation,
+    ContractMilestone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarItemView {
+    pub calendar_item_id: String,
+    pub source_type: SourceType,
+    pub source_id: String,
+    pub contract_id: Option<ContractId>,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub occurrence_kind: Option<OccurrenceKind>,
+    pub visual_kind: CalendarVisualKind,
+    pub action_state: ViewActionState,
+    pub timezone_id: TimezoneId,
+    pub utc_at: UtcDateTime,
+    pub deep_link: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpcomingItemView {
+    pub title: String,
+    pub source_type: SourceType,
+    pub source_id: String,
+    pub contract_id: Option<ContractId>,
+    pub occurrence_kind: Option<OccurrenceKind>,
+    pub visual_kind: CalendarVisualKind,
+    pub timezone_id: TimezoneId,
+    pub utc_at: UtcDateTime,
+    pub action_state: ViewActionState,
+    pub deep_link: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContractOverviewView {
+    pub contract: Contract,
+    pub terms: ContractTermsView,
+    pub occurrences: Vec<ContractOccurrence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContractTermsView {
+    pub timezone_id: TimezoneId,
+    pub schedule_config: ContractScheduleConfig,
+    pub service_start_at: LocalDate,
+    pub free_trial_end_at: Option<LocalDate>,
+    pub first_charge_at: Option<LocalDate>,
+    pub billing_rule: Option<RecurrenceRule>,
+    pub renewal_rule: Option<RecurrenceRule>,
+    pub cancellation_deadline_at: Option<LocalDateTime>,
+    pub cancellation_deadline_hours_before: Option<u32>,
+    pub cancellation_deadline_target_month: Option<u8>,
+    pub cancellation_deadline_anchor: Option<String>,
+    pub cancellation_scheduled_at: Option<LocalDate>,
+    pub service_end_at: Option<LocalDate>,
+}
+
+impl From<cylenclar_domain::ContractTerms> for ContractTermsView {
+    fn from(value: cylenclar_domain::ContractTerms) -> Self {
+        let (
+            cancellation_deadline_at,
+            cancellation_deadline_hours_before,
+            cancellation_deadline_target_month,
+            cancellation_deadline_anchor,
+        ) = match value.cancellation_deadline {
+            Some(CancellationDeadline::Absolute(at)) => (Some(at), None, None, None),
+            Some(CancellationDeadline::TrialEnd(offset)) => (
+                None,
+                Some(offset.hours()),
+                None,
+                Some("trial_end".to_owned()),
+            ),
+            Some(CancellationDeadline::Renewal(offset)) => (
+                None,
+                Some(offset.hours()),
+                offset.target_month().map(|m| m.number()),
+                Some("renewal".to_owned()),
+            ),
+            None => (None, None, None, None),
+        };
+        Self {
+            timezone_id: value.timezone_id,
+            schedule_config: value.schedule_config,
+            service_start_at: value.service_start_at,
+            free_trial_end_at: value.free_trial_end_at,
+            first_charge_at: value.first_charge_at,
+            billing_rule: value.billing_rule,
+            renewal_rule: value.renewal_rule,
+            cancellation_deadline_at,
+            cancellation_deadline_hours_before,
+            cancellation_deadline_target_month,
+            cancellation_deadline_anchor,
+            cancellation_scheduled_at: value.cancellation_scheduled_at,
+            service_end_at: value.service_end_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContractOccurrenceDetailView {
+    pub contract: Contract,
+    pub occurrence: ContractOccurrence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationSettingsView {
+    pub preferences: NotificationPreferences,
+    pub subscriptions: Vec<PushSubscription>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationJob {
+    pub target_id: NotificationTargetId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationMessage {
+    pub title: String,
+    pub body: String,
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_data: Option<NotificationActionData>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationActionData {
+    pub source_type: SourceType,
+    pub source_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contract_id: Option<String>,
+    pub completed_state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchReport {
+    pub target_id: NotificationTargetId,
+    pub sent: usize,
+    pub failed: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BatchActionStateInput {
+    #[serde(default)]
+    pub events: Vec<BatchEventActionItem>,
+    #[serde(default)]
+    pub occurrences: Vec<BatchOccurrenceActionItem>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BatchEventActionItem {
+    pub event_id: EventId,
+    pub action_state: EventActionState,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BatchOccurrenceActionItem {
+    pub contract_id: ContractId,
+    pub occurrence_id: ContractOccurrenceId,
+    pub action_state: OccurrenceActionState,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BatchActionStateResult {
+    pub source_type: SourceType,
+    pub source_id: String,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,248 +977,4 @@ mod tests {
         }]));
         assert!(result.is_err());
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PushSubscriptionInput {
-    pub endpoint: String,
-    pub p256dh: String,
-    pub auth: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NotificationPreferencesInput {
-    pub ordinary_event_enabled: bool,
-    pub contract_enabled: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ViewActionState {
-    Pending,
-    Completed,
-    Paid,
-    Renewed,
-    CancellationDone,
-}
-
-impl From<cylenclar_domain::EventActionState> for ViewActionState {
-    fn from(state: cylenclar_domain::EventActionState) -> Self {
-        match state {
-            cylenclar_domain::EventActionState::Pending => Self::Pending,
-            cylenclar_domain::EventActionState::Completed => Self::Completed,
-        }
-    }
-}
-
-impl From<OccurrenceActionState> for ViewActionState {
-    fn from(state: OccurrenceActionState) -> Self {
-        match state {
-            OccurrenceActionState::Pending => Self::Pending,
-            OccurrenceActionState::Completed => Self::Completed,
-            OccurrenceActionState::Paid => Self::Paid,
-            OccurrenceActionState::Renewed => Self::Renewed,
-            OccurrenceActionState::CancellationDone => Self::CancellationDone,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PendingItemStatusFilter {
-    Pending,
-    All,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct PendingItemView {
-    pub title: String,
-    pub source_type: SourceType,
-    pub source_id: String,
-    pub contract_id: Option<ContractId>,
-    pub occurrence_kind: Option<OccurrenceKind>,
-    pub visual_kind: CalendarVisualKind,
-    pub timezone_id: TimezoneId,
-    pub utc_at: UtcDateTime,
-    pub action_state: ViewActionState,
-    pub deep_link: String,
-    pub is_overdue: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CalendarVisualKind {
-    OrdinaryEvent,
-    Deadline,
-    Billing,
-    Renewal,
-    Cancellation,
-    ContractMilestone,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CalendarItemView {
-    pub calendar_item_id: String,
-    pub source_type: SourceType,
-    pub source_id: String,
-    pub contract_id: Option<ContractId>,
-    pub title: String,
-    pub subtitle: Option<String>,
-    pub occurrence_kind: Option<OccurrenceKind>,
-    pub visual_kind: CalendarVisualKind,
-    pub action_state: ViewActionState,
-    pub timezone_id: TimezoneId,
-    pub utc_at: UtcDateTime,
-    pub deep_link: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UpcomingItemView {
-    pub title: String,
-    pub source_type: SourceType,
-    pub source_id: String,
-    pub contract_id: Option<ContractId>,
-    pub occurrence_kind: Option<OccurrenceKind>,
-    pub visual_kind: CalendarVisualKind,
-    pub timezone_id: TimezoneId,
-    pub utc_at: UtcDateTime,
-    pub action_state: ViewActionState,
-    pub deep_link: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContractOverviewView {
-    pub contract: Contract,
-    pub terms: ContractTermsView,
-    pub occurrences: Vec<ContractOccurrence>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContractTermsView {
-    pub timezone_id: TimezoneId,
-    pub schedule_config: ContractScheduleConfig,
-    pub service_start_at: LocalDate,
-    pub free_trial_end_at: Option<LocalDate>,
-    pub first_charge_at: Option<LocalDate>,
-    pub billing_rule: Option<RecurrenceRule>,
-    pub renewal_rule: Option<RecurrenceRule>,
-    pub cancellation_deadline_at: Option<LocalDateTime>,
-    pub cancellation_deadline_hours_before: Option<u32>,
-    pub cancellation_deadline_target_month: Option<u8>,
-    pub cancellation_deadline_anchor: Option<String>,
-    pub cancellation_scheduled_at: Option<LocalDate>,
-    pub service_end_at: Option<LocalDate>,
-}
-
-impl From<cylenclar_domain::ContractTerms> for ContractTermsView {
-    fn from(value: cylenclar_domain::ContractTerms) -> Self {
-        let (
-            cancellation_deadline_at,
-            cancellation_deadline_hours_before,
-            cancellation_deadline_target_month,
-            cancellation_deadline_anchor,
-        ) = match value.cancellation_deadline {
-            Some(CancellationDeadline::Absolute(at)) => (Some(at), None, None, None),
-            Some(CancellationDeadline::TrialEnd(offset)) => (
-                None,
-                Some(offset.hours()),
-                None,
-                Some("trial_end".to_owned()),
-            ),
-            Some(CancellationDeadline::Renewal(offset)) => (
-                None,
-                Some(offset.hours()),
-                offset.target_month().map(|m| m.number()),
-                Some("renewal".to_owned()),
-            ),
-            None => (None, None, None, None),
-        };
-        Self {
-            timezone_id: value.timezone_id,
-            schedule_config: value.schedule_config,
-            service_start_at: value.service_start_at,
-            free_trial_end_at: value.free_trial_end_at,
-            first_charge_at: value.first_charge_at,
-            billing_rule: value.billing_rule,
-            renewal_rule: value.renewal_rule,
-            cancellation_deadline_at,
-            cancellation_deadline_hours_before,
-            cancellation_deadline_target_month,
-            cancellation_deadline_anchor,
-            cancellation_scheduled_at: value.cancellation_scheduled_at,
-            service_end_at: value.service_end_at,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContractOccurrenceDetailView {
-    pub contract: Contract,
-    pub occurrence: ContractOccurrence,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NotificationSettingsView {
-    pub preferences: NotificationPreferences,
-    pub subscriptions: Vec<PushSubscription>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NotificationJob {
-    pub target_id: NotificationTargetId,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NotificationMessage {
-    pub title: String,
-    pub body: String,
-    pub url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub action_data: Option<NotificationActionData>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NotificationActionData {
-    pub source_type: SourceType,
-    pub source_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub contract_id: Option<String>,
-    pub completed_state: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchReport {
-    pub target_id: NotificationTargetId,
-    pub sent: usize,
-    pub failed: usize,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct BatchActionStateInput {
-    #[serde(default)]
-    pub events: Vec<BatchEventActionItem>,
-    #[serde(default)]
-    pub occurrences: Vec<BatchOccurrenceActionItem>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct BatchEventActionItem {
-    pub event_id: EventId,
-    pub action_state: EventActionState,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct BatchOccurrenceActionItem {
-    pub contract_id: ContractId,
-    pub occurrence_id: ContractOccurrenceId,
-    pub action_state: OccurrenceActionState,
-}
-
-#[derive(Debug, Serialize)]
-pub struct BatchActionStateResult {
-    pub source_type: SourceType,
-    pub source_id: String,
-    pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }

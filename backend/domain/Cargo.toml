@@ -8,13 +8,13 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-chrono = { version = "0.4.44", features = ["serde"] }
+chrono = { workspace = true, features = ["default", "serde"] }
 chrono-tz = { version = "0.10.4", features = ["serde"] }
-serde = { version = "1.0.228", features = ["derive"] }
-rust_decimal = { version = "1", features = ["serde-str"] }
-uuid = { version = "1.22.0", features = ["v4", "serde", "js"] }
+serde.workspace = true
+rust_decimal = { version = "1.43.0", features = ["serde-str"] }
+uuid = { version = "1.30.0", features = ["v4", "serde", "js"] }
 strum = { version = "0.28.0", features = ["derive"] }
 
 [dev-dependencies]
-rstest = "0.26.1"
-simd-json = "0.14"
+rstest = "0.29.1"
+simd-json.workspace = true

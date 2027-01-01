@@ -8,12 +8,12 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-async-trait = "0.1.89"
-chrono = { version = "0.4.44", default-features = false, features = ["std"] }
+async-trait.workspace = true
+chrono = { workspace = true, features = ["std"] }
 cylenclar-domain = { path = "../domain" }
-futures = { version = "0.3", default-features = false, features = ["alloc", "async-await"] }
-serde = { version = "1.0.228", features = ["derive"] }
-simd-json = "0.14"
+futures = { version = "0.3.34", default-features = false, features = ["alloc", "async-await"] }
+serde.workspace = true
+simd-json.workspace = true
 
 [dev-dependencies]
-tokio = { version = "1.48.0", features = ["macros", "rt"] }
+tokio.workspace = true
