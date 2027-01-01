@@ -22,7 +22,7 @@ function boundaries(names: string[]): OxlintConfig["rules"] {
 }
 
 export default defineConfig({
-  ignorePatterns: ["node_modules/**", "dist/**", ".wrangler/**"],
+  ignorePatterns: ["node_modules/**", "dist/**", ".wrangler/**", ".cloudflare/**"],
   rules: boundaries(features),
   overrides: [
     ...features.map((owner) => ({

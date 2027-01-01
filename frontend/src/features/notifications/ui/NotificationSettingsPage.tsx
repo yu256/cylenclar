@@ -29,12 +29,11 @@ function decodeBase64Url(value: string) {
   return bytes;
 }
 
-async function registerCurrentDevice() {
+async function registerCurrentDevice(vapidPublicKey: string | null) {
   if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
     throw new Error("このブラウザはプッシュ通知に対応していません。");
   }
 
-  const vapidPublicKey = import.meta.env.VITE_VAPID_PUBLIC_KEY as string | undefined;
   if (!vapidPublicKey) {
     throw new Error("通知用の公開鍵が設定されていません。");
   }
@@ -115,7 +114,7 @@ function NotificationEditor({ initialData }: { initialData: NotificationPageData
     setMessage(null);
 
     try {
-      const payload = await registerCurrentDevice();
+      const payload = await registerCurrentDevice(initialData.vapidPublicKey);
       await createPushSubscription(payload);
       const nextSubscriptions = await listPushSubscriptions();
       setSubscriptions(nextSubscriptions);

@@ -3,7 +3,7 @@ packages:
   - backend/worker
 
 catalog:
-  wrangler: 4.177.0
+  cf: 1.4.0
 
 minimumReleaseAge: 10080
 minimumReleaseAgeStrict: true
