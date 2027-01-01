@@ -1,8 +1,8 @@
 import { bindings, defineConfig } from "cf/config";
 
 const { CYLENCLAR_HOSTNAME, CLOUDFLARE_ACCESS_DOMAIN, CLOUDFLARE_ACCESS_AUD } = process.env;
-if (!CYLENCLAR_HOSTNAME || !CLOUDFLARE_ACCESS_DOMAIN || !CLOUDFLARE_ACCESS_AUD) {
-  throw new Error("Set CYLENCLAR_HOSTNAME, CLOUDFLARE_ACCESS_DOMAIN and CLOUDFLARE_ACCESS_AUD.");
+if (!CLOUDFLARE_ACCESS_DOMAIN || !CLOUDFLARE_ACCESS_AUD) {
+  throw new Error("Set CLOUDFLARE_ACCESS_DOMAIN and CLOUDFLARE_ACCESS_AUD.");
 }
 
 const issuer = new URL(CLOUDFLARE_ACCESS_DOMAIN);
@@ -15,8 +15,8 @@ export default defineConfig({
     name: "cylenclar",
     compatibilityDate: "2026-03-09",
     entrypoint: "./worker/index.ts",
-    domains: [CYLENCLAR_HOSTNAME],
-    workersDev: false,
+    domains: CYLENCLAR_HOSTNAME ? [CYLENCLAR_HOSTNAME] : [],
+    workersDev: !CYLENCLAR_HOSTNAME,
     previewUrls: false,
     assets: {
       notFoundHandling: "single-page-application",

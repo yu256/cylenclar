@@ -2,7 +2,6 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-: "${CYLENCLAR_HOSTNAME:?Set CYLENCLAR_HOSTNAME to the Access-protected hostname}"
 : "${CYLENCLAR_D1_ID:?Set CYLENCLAR_D1_ID to the production D1 UUID}"
 
 check_targets() {
@@ -19,7 +18,13 @@ const frontend = config("frontend");
 if (api.env.DB.type !== "d1" || api.env.DB.id !== process.env.CYLENCLAR_D1_ID) {
   throw new Error("The built Worker does not target CYLENCLAR_D1_ID. Rebuild before deploying.");
 }
-if (frontend.domains.length !== 1 || frontend.domains[0] !== process.env.CYLENCLAR_HOSTNAME ||
+const hostname = process.env.CYLENCLAR_HOSTNAME;
+const domains = frontend.domains ?? [];
+const matchesTarget = hostname
+  ? frontend.workersDev === false && domains.length === 1 && domains[0] === hostname
+  : frontend.workersDev === true && domains.length === 0;
+if (!matchesTarget || frontend.previewUrls !== false ||
+    frontend.name !== "cylenclar" ||
     frontend.env.API.worker !== api.name ||
     frontend.env.CLOUDFLARE_ACCESS_DOMAIN.value !== new URL(process.env.CLOUDFLARE_ACCESS_DOMAIN).origin ||
     frontend.env.CLOUDFLARE_ACCESS_AUD.value !== process.env.CLOUDFLARE_ACCESS_AUD) {
@@ -33,7 +38,7 @@ check_targets
 pnpm --dir backend/worker exec cf deploy --prebuilt --dry-run
 pnpm --dir frontend exec cf deploy --prebuilt --dry-run
 
-printf 'D1: %s\nFrontend: %s\n' "$CYLENCLAR_D1_ID" "$CYLENCLAR_HOSTNAME"
+printf 'D1: %s\nFrontend: %s\n' "$CYLENCLAR_D1_ID" "${CYLENCLAR_HOSTNAME:-cylenclar.<subdomain>.workers.dev}"
 read -r -p 'Type deploy to apply migrations and deploy to production: ' answer
 if [[ "$answer" != deploy ]]; then
   echo 'Deployment cancelled.'

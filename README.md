@@ -66,7 +66,9 @@ pnpm verify
 
 フロントエンドの Worker `cylenclar` は Workers Static Assets から画面を配信します。`/api` と `/api/*` は Cloudflare Access の JWT を検証してから、サービスバインディング `API` 経由で非公開の Rust Worker `cylenclar-api` に転送します。予定と契約は D1 に保存し、通知の配信には Cloudflare Queues を使います。
 
-[開発環境の前提条件](#前提条件)に加えて、Cloudflare で管理する独自ドメインを用意します。両方の Worker で `workers.dev` とプレビュー URL を無効にしています。
+標準の配信先は `https://cylenclar.<アカウントのサブドメイン>.workers.dev` です。独自ドメインは任意です。API の Worker では `workers.dev` を無効にし、両方の Worker でプレビュー URL を無効にしています。
+
+[開発環境の前提条件](#前提条件)を満たしたうえで、Cloudflare にログインします。
 
 ```bash
 pnpm install --frozen-lockfile
@@ -84,7 +86,10 @@ backend/worker/node_modules/.bin/cf d1 create --name cylenclar-db
 backend/worker/node_modules/.bin/cf queues create --queue-name cylenclar-notifications
 ```
 
-### Cloudflare Access の設定
+### 配信先と Cloudflare Access の設定
+
+- **workers.dev を使う場合**は、Cloudflare ダッシュボードの Workers & Pages でアカウントのサブドメインを確認します。未設定なら作成してください。`CYLENCLAR_HOSTNAME` は設定しません。
+- **独自ドメインを使う場合**は、Cloudflare で管理するホスト名を `CYLENCLAR_HOSTNAME` に設定します。この場合、フロントエンドの `workers.dev` は無効になります。
 
 デプロイ前に [Cloudflare Access](https://one.dash.cloudflare.com) で配信先のホスト名全体を保護し、利用を許可するユーザーを指定します。署名方式は RS256 を使います。API の利用者 ID には検証済みの JWT の `sub` を使います。
 
@@ -123,17 +128,17 @@ Worker の初回デプロイ後に、Cloudflare のダッシュボードで `cyl
 
 ### 本番環境への反映
 
-配信するコミットをチェックアウトし、作業ツリーに意図しない変更がないことを確認します。以下の値を本番環境に合わせて設定します。`CYLENCLAR_HOSTNAME` には URL のホスト名だけを、`CLOUDFLARE_ACCESS_AUD` には Access アプリケーションの Audience タグを指定してください。
+配信するコミットをチェックアウトし、作業ツリーに意図しない変更がないことを確認します。以下は `workers.dev` を使う例です。`CLOUDFLARE_ACCESS_AUD` には Access アプリケーションの Audience タグを指定します。独自ドメインを使う場合は `unset CYLENCLAR_HOSTNAME` を `export CYLENCLAR_HOSTNAME=calendar.example.com` のように書き換えてください。
 
 ```bash
 export CYLENCLAR_D1_ID='<本番の D1 の UUID>'
-export CYLENCLAR_HOSTNAME='calendar.example.com'
+unset CYLENCLAR_HOSTNAME
 export CLOUDFLARE_ACCESS_DOMAIN='https://<team>.cloudflareaccess.com'
 export CLOUDFLARE_ACCESS_AUD='<Audience タグ>'
 pnpm run deploy:production
 ```
 
-両方の Worker をビルドし、配信先と認証設定を照合してからドライランします。表示された D1 の UUID と配信先のホスト名を確認してください。**`deploy` と入力すると本番環境を変更します。** 設定を再照合し、D1 のマイグレーション、API、フロントエンドの順に反映します。
+両方の Worker をビルドし、配信先と認証設定を照合してからドライランします。表示された D1 の UUID と配信先を確認してください。**`deploy` と入力すると本番環境を変更します。** 設定を再照合し、D1 のマイグレーション、API、フロントエンドの順に反映します。
 
 設定を変更する場合は、何も入力せず Enter キーを押して中止し、設定後にコマンドを実行し直してください。
 
