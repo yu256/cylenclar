@@ -134,6 +134,8 @@ Worker の初回デプロイ後に、Cloudflare のダッシュボードで `cyl
 
 ### 本番環境への反映
 
+既存の環境では、[料金の移行](backend/worker/migrations/0002_pricing.sql)で契約ごとの料金を通常料金と回数限定の料金に分けます。移行前に D1 のバックアップを取ってください。通常料金が末尾にないなど、変換できない契約があると移行は停止します。移行後は旧 API で料金を読み書きできません。
+
 配信するコミットをチェックアウトし、作業ツリーに意図しない変更がないことを確認します。以下は `workers.dev` を使う例です。`CLOUDFLARE_ACCESS_AUD` には Access アプリケーションの Audience タグを指定します。独自ドメインを使う場合は `unset CYLENCLAR_HOSTNAME` を `export CYLENCLAR_HOSTNAME=calendar.example.com` のように書き換えてください。
 
 ```bash

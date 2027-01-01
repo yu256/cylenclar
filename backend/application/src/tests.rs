@@ -666,11 +666,14 @@ fn contract_input() -> ContractInput {
         title: "Streaming".to_owned(),
         notes: None,
         state: ContractState::Trial,
-        pricing_schedule: Some(vec![crate::dto::PricingPhaseInput {
-            amount: "9.99".to_owned(),
-            currency: "USD".to_owned(),
-            duration: crate::dto::PhaseDurationInput::Ongoing,
-        }]),
+        pricing_schedule: Some(cylenclar_domain::PricingSchedule {
+            limited: vec![],
+            ongoing: cylenclar_domain::Money {
+                amount: cylenclar_domain::Amount::parse(cylenclar_domain::Trimmed("9.99".into()))
+                    .unwrap(),
+                currency: cylenclar_domain::CurrencyCode::Usd,
+            },
+        }),
         terms: ContractTermsInput {
             timezone_id: TimezoneId::parse("Asia/Tokyo").unwrap(),
             service_start_at: LocalDate::parse("2026-03-01").unwrap(),
@@ -704,11 +707,14 @@ fn auto_contract_input(
         title: "Streaming".to_owned(),
         notes: None,
         state: ContractState::Active,
-        pricing_schedule: Some(vec![crate::dto::PricingPhaseInput {
-            amount: "9.99".to_owned(),
-            currency: "USD".to_owned(),
-            duration: crate::dto::PhaseDurationInput::Ongoing,
-        }]),
+        pricing_schedule: Some(cylenclar_domain::PricingSchedule {
+            limited: vec![],
+            ongoing: cylenclar_domain::Money {
+                amount: cylenclar_domain::Amount::parse(cylenclar_domain::Trimmed("9.99".into()))
+                    .unwrap(),
+                currency: cylenclar_domain::CurrencyCode::Usd,
+            },
+        }),
         terms: ContractTermsInput {
             timezone_id: TimezoneId::parse("Asia/Tokyo").unwrap(),
             service_start_at: LocalDate::parse("2026-01-10").unwrap(),
@@ -3147,4 +3153,38 @@ async fn title_only_update_keeps_paid_billing_visible_in_overview() {
         .filter(|o| !o.action_state.is_pending())
         .count();
     assert_eq!(paid_count, 2);
+}
+
+#[test]
+fn contract_prices_distinguish_free_from_unset_and_reject_invalid_terms() {
+    let body = |field: &str| {
+        let json = format!(
+            r#"{{
+            "title":"Plan","state":"active",{field}
+            "terms":{{"timezone_id":"UTC","service_start_at":"2026-01-01"}}
+        }}"#
+        );
+        simd_json::from_slice::<ContractInput>(&mut json.into_bytes())
+    };
+    assert_eq!(
+        body(r#""pricing_schedule":null,"#)
+            .unwrap()
+            .pricing_schedule,
+        None
+    );
+    let input =
+        body(r#""pricing_schedule":{"limited":[],"ongoing":{"amount":"0","currency":"JPY"}},"#)
+            .unwrap();
+    assert_eq!(
+        input.pricing_schedule.unwrap().ongoing.amount.to_string(),
+        "0"
+    );
+    for invalid in [
+        r#""pricing_schedule":{"limited":[]},"#,
+        r#""pricing_schedule":{"limited":[],"ongoing":{"amount":"x","currency":"JPY"}},"#,
+        r#""pricing_schedule":{"limited":[],"ongoing":{"amount":"1","currency":"XXX"}},"#,
+        r#""pricing_schedule":{"limited":[{"price":{"amount":"1","currency":"JPY"},"cycles":0}],"ongoing":{"amount":"10","currency":"JPY"}},"#,
+    ] {
+        assert!(body(invalid).is_err(), "{invalid}");
+    }
 }

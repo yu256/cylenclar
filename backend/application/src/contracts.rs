@@ -1,5 +1,4 @@
 use crate::{
-    dto::parse_pricing_schedule,
     support::{
         load_notification_preferences, refresh_occurrence_notification_targets,
         reproject_contract_occurrences,
@@ -42,7 +41,6 @@ where
         terms,
     } = input;
     let terms = terms.into_domain()?;
-    let pricing_schedule = parse_pricing_schedule(pricing_schedule)?;
     let record = ContractRecord::new(owner_id, title, notes, state, pricing_schedule, terms, now)?;
     repository.save_contract_record(&record).await?;
     let preferences = load_notification_preferences(repository, clock, owner_id).await?;
@@ -160,7 +158,6 @@ where
         terms,
     } = input;
     let terms = terms.into_domain()?;
-    let pricing_schedule = parse_pricing_schedule(pricing_schedule)?;
     let mut record = repository
         .get_contract_record(owner_id, contract_id)
         .await?

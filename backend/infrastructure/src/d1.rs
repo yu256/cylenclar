@@ -1550,9 +1550,9 @@ mod tests {
     use cylenclar_domain::{
         Amount, CancellationDeadline, Contract, ContractBillingAnchorKind, ContractBillingCadence,
         ContractRecord, ContractScheduleConfig, ContractState, ContractTerms, CurrencyCode,
-        LocalDate, LocalDateTime, NotificationPreferences, PhaseDuration, PricingPhase,
-        PricingSchedule, PushSubscription, RecurrenceAnchorKind, RecurrenceRule, RecurrenceUnit,
-        TimezoneId, Title, Trimmed, UtcDateTime,
+        LocalDate, LocalDateTime, Money, NotificationPreferences, PricingSchedule,
+        PushSubscription, RecurrenceAnchorKind, RecurrenceRule, RecurrenceUnit, TimezoneId, Title,
+        Trimmed, UtcDateTime,
     };
 
     #[test]
@@ -1700,16 +1700,15 @@ mod tests {
                 .unwrap(),
                 notes: None,
                 state: ContractState::Active,
-                pricing_schedule: Some(
-                    PricingSchedule::new(vec![PricingPhase {
+                pricing_schedule: Some(PricingSchedule {
+                    limited: vec![],
+                    ongoing: Money {
                         amount: Amount::parse(Trimmed("980".to_owned())).unwrap(),
                         currency: CurrencyCode::parse(Trimmed("JPY".to_owned()))
                             .unwrap()
                             .unwrap(),
-                        duration: PhaseDuration::Ongoing,
-                    }])
-                    .unwrap(),
-                ),
+                    },
+                }),
                 created_at: UtcDateTime::parse("2026-03-01T00:00:00Z").unwrap(),
                 updated_at: UtcDateTime::parse("2026-03-02T00:00:00Z").unwrap(),
             },

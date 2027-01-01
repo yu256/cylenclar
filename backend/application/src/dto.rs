@@ -1,12 +1,10 @@
 use crate::ApplicationError;
 use cylenclar_domain::{
-    Amount, BillingCycleCount, CancellationDeadline, CancellationDeadlineOffset, Contract,
-    ContractAutoSchedule, ContractId, ContractOccurrence, ContractOccurrenceId,
-    ContractScheduleConfig, ContractState, CurrencyCode, EventActionState, EventId, EventKind,
-    LocalDate, LocalDateTime, Month, NotificationPreferences, NotificationTargetId,
-    OccurrenceActionState, OccurrenceKind, PhaseDuration, PricingPhase, PricingSchedule,
-    PushSubscription, RecurrenceRule, SourceType, TimezoneId, TrialEndOffset, Trimmed, UserId,
-    UtcDateTime,
+    CancellationDeadline, CancellationDeadlineOffset, Contract, ContractAutoSchedule, ContractId,
+    ContractOccurrence, ContractOccurrenceId, ContractScheduleConfig, ContractState,
+    EventActionState, EventId, EventKind, LocalDate, LocalDateTime, Month, NotificationPreferences,
+    NotificationTargetId, OccurrenceActionState, OccurrenceKind, PricingSchedule, PushSubscription,
+    RecurrenceRule, SourceType, TimezoneId, TrialEndOffset, UserId, UtcDateTime,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,57 +24,11 @@ pub struct EventInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PricingPhaseInput {
-    pub amount: String,
-    pub currency: String,
-    pub duration: PhaseDurationInput,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum PhaseDurationInput {
-    Limited { cycles: u32 },
-    Ongoing,
-}
-
-pub fn parse_pricing_schedule(
-    phases: Option<Vec<PricingPhaseInput>>,
-) -> Result<Option<PricingSchedule>, ApplicationError> {
-    let Some(phases) = phases else {
-        return Ok(None);
-    };
-    if phases.is_empty() {
-        return Ok(None);
-    }
-    let parsed = phases
-        .into_iter()
-        .map(|p| {
-            let amount = Amount::parse(Trimmed(p.amount))?;
-            let currency = CurrencyCode::parse(Trimmed(p.currency))?.ok_or_else(|| {
-                ApplicationError::invalid_input("pricing phase currency is required")
-            })?;
-            let duration = match p.duration {
-                PhaseDurationInput::Limited { cycles } => PhaseDuration::Limited {
-                    cycles: BillingCycleCount::new(cycles)?,
-                },
-                PhaseDurationInput::Ongoing => PhaseDuration::Ongoing,
-            };
-            Ok(PricingPhase {
-                amount,
-                currency,
-                duration,
-            })
-        })
-        .collect::<Result<Vec<_>, ApplicationError>>()?;
-    Ok(Some(PricingSchedule::new(parsed)?))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContractInput {
     pub title: String,
     pub notes: Option<String>,
     pub state: ContractState,
-    pub pricing_schedule: Option<Vec<PricingPhaseInput>>,
+    pub pricing_schedule: Option<PricingSchedule>,
     pub terms: ContractTermsInput,
 }
 
@@ -885,96 +837,5 @@ mod tests {
                 cylenclar_domain::CancellationDeadlineOffset::new(48).unwrap()
             ))
         );
-    }
-
-    // ── parse_pricing_schedule tests ─────────────────────────────────
-
-    #[test]
-    fn parse_pricing_schedule_returns_none_for_none() {
-        assert_eq!(parse_pricing_schedule(None).unwrap(), None);
-    }
-
-    #[test]
-    fn parse_pricing_schedule_returns_none_for_empty_vec() {
-        assert_eq!(parse_pricing_schedule(Some(vec![])).unwrap(), None);
-    }
-
-    #[test]
-    fn parse_pricing_schedule_parses_single_ongoing() {
-        let result = parse_pricing_schedule(Some(vec![PricingPhaseInput {
-            amount: "1200".to_owned(),
-            currency: "JPY".to_owned(),
-            duration: PhaseDurationInput::Ongoing,
-        }]))
-        .unwrap();
-        let ps = result.unwrap();
-        assert_eq!(ps.phases().len(), 1);
-        assert_eq!(ps.phases()[0].duration, PhaseDuration::Ongoing);
-    }
-
-    #[test]
-    fn parse_pricing_schedule_parses_multi_phase() {
-        let result = parse_pricing_schedule(Some(vec![
-            PricingPhaseInput {
-                amount: "500".to_owned(),
-                currency: "JPY".to_owned(),
-                duration: PhaseDurationInput::Limited { cycles: 3 },
-            },
-            PricingPhaseInput {
-                amount: "1000".to_owned(),
-                currency: "JPY".to_owned(),
-                duration: PhaseDurationInput::Ongoing,
-            },
-        ]))
-        .unwrap();
-        let ps = result.unwrap();
-        assert_eq!(ps.phases().len(), 2);
-    }
-
-    #[test]
-    fn parse_pricing_schedule_rejects_invalid_amount() {
-        let result = parse_pricing_schedule(Some(vec![PricingPhaseInput {
-            amount: "not-a-number".to_owned(),
-            currency: "JPY".to_owned(),
-            duration: PhaseDurationInput::Ongoing,
-        }]));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn parse_pricing_schedule_rejects_empty_currency() {
-        let result = parse_pricing_schedule(Some(vec![PricingPhaseInput {
-            amount: "1200".to_owned(),
-            currency: "".to_owned(),
-            duration: PhaseDurationInput::Ongoing,
-        }]));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn parse_pricing_schedule_rejects_zero_cycles() {
-        let result = parse_pricing_schedule(Some(vec![
-            PricingPhaseInput {
-                amount: "500".to_owned(),
-                currency: "JPY".to_owned(),
-                duration: PhaseDurationInput::Limited { cycles: 0 },
-            },
-            PricingPhaseInput {
-                amount: "1000".to_owned(),
-                currency: "JPY".to_owned(),
-                duration: PhaseDurationInput::Ongoing,
-            },
-        ]));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn parse_pricing_schedule_rejects_last_phase_limited() {
-        let result = parse_pricing_schedule(Some(vec![PricingPhaseInput {
-            amount: "500".to_owned(),
-            currency: "JPY".to_owned(),
-            duration: PhaseDurationInput::Limited { cycles: 3 },
-        }]));
-        assert!(result.is_err());
     }
 }

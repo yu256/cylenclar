@@ -14,7 +14,7 @@ function baseContractOverview(): ContractOverview {
       title: "Streaming",
       notes: null,
       state: "active",
-      pricing_schedule: [{ amount: "1200", currency: "JPY", duration: { type: "ongoing" } }],
+      pricing_schedule: { limited: [], ongoing: { amount: "1200", currency: "JPY" } },
     },
     terms: {
       timezone_id: "Asia/Tokyo",
@@ -40,7 +40,8 @@ function baseFormState(): ContractFormState {
     title: "Streaming",
     notes: "",
     state: "active",
-    pricing_phases: [{ amount: "1200", currency: "JPY", duration_type: "ongoing", cycles: "" }],
+    limited: [],
+    ongoing: { amount: "1200", currency: "JPY" },
     timezone_id: "Asia/Tokyo",
     service_start_at: "2026-01-10",
     free_trial_end_at: "",
@@ -398,89 +399,41 @@ describe("createContractFormState — defaultDate", () => {
   });
 });
 
-describe("createContractFormState — multi-phase pricing", () => {
-  it("maps multi-phase pricing_schedule to form state", () => {
-    const contract: ContractOverview = {
-      ...baseContractOverview(),
-      contract: {
-        ...baseContractOverview().contract,
-        pricing_schedule: [
-          { amount: "500", currency: "JPY", duration: { type: "limited", cycles: 3 } },
-          { amount: "1200", currency: "JPY", duration: { type: "ongoing" } },
-        ],
-      },
-    };
-
-    const actual = createContractFormState(contract, "UTC");
-
-    expect(actual.pricing_phases).toEqual([
-      { amount: "500", currency: "JPY", duration_type: "limited", cycles: "3" },
-      { amount: "1200", currency: "JPY", duration_type: "ongoing", cycles: "" },
-    ]);
-  });
-
-  it("defaults to single ongoing phase for new contract", () => {
-    const actual = createContractFormState(null, "UTC");
-
-    expect(actual.pricing_phases).toEqual([
-      { amount: "", currency: "JPY", duration_type: "ongoing", cycles: "" },
-    ]);
-  });
-});
-
-describe("buildContractPayload — multi-phase pricing", () => {
-  it("builds multi-phase pricing_schedule from form state", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      pricing_phases: [
-        { amount: "500", currency: "JPY", duration_type: "limited", cycles: "3" },
-        { amount: "1200", currency: "JPY", duration_type: "ongoing", cycles: "" },
+describe("contract prices", () => {
+  it("preserves the order, precision and currencies of limited prices when editing", () => {
+    const overview = baseContractOverview();
+    const pricing = {
+      limited: [
+        { price: { amount: "0", currency: "JPY" }, cycles: 1 },
+        { price: { amount: "1.2300", currency: "USD" }, cycles: 3 },
       ],
-    });
-
-    expect(actual.pricing_schedule).toEqual([
-      { amount: "500", currency: "JPY", duration: { type: "limited", cycles: 3 } },
-      { amount: "1200", currency: "JPY", duration: { type: "ongoing" } },
-    ]);
+      ongoing: { amount: "1200", currency: "JPY" },
+    };
+    overview.contract.pricing_schedule = pricing;
+    const form = createContractFormState(overview, "UTC");
+    expect(buildContractPayload(form).pricing_schedule).toEqual(pricing);
   });
-
-  it.each([
-    ["empty cycles", ""],
-    ["zero cycles", "0"],
-    ["non numeric cycles", "abc"],
-  ])("rejects limited phase with %s", (_label, cycles) => {
+  it("clears a saved price explicitly", () => {
+    const form = baseFormState();
+    form.ongoing.amount = "";
+    expect(buildContractPayload(form).pricing_schedule).toBeNull();
+  });
+  it.each(["", "0", "abc", "1.5", "2x", "4294967296"])("rejects invalid cycles %s", (cycles) => {
     expect(() =>
       buildContractPayload({
         ...baseFormState(),
-        pricing_phases: [
-          { amount: "500", currency: "JPY", duration_type: "limited", cycles },
-          { amount: "1200", currency: "JPY", duration_type: "ongoing", cycles: "" },
-        ],
+        limited: [{ amount: "0", currency: "JPY", cycles }],
       }),
-    ).toThrow("料金フェーズ1の回数は1以上の整数で入力してください。");
+    ).toThrow("回数");
   });
-
-  it("filters out phases with empty amounts", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      pricing_phases: [
-        { amount: "", currency: "JPY", duration_type: "limited", cycles: "3" },
-        { amount: "1200", currency: "JPY", duration_type: "ongoing", cycles: "" },
-      ],
-    });
-
-    expect(actual.pricing_schedule).toEqual([
-      { amount: "1200", currency: "JPY", duration: { type: "ongoing" } },
-    ]);
-  });
-
-  it("returns undefined pricing_schedule when all phases empty", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      pricing_phases: [{ amount: "", currency: "JPY", duration_type: "ongoing", cycles: "" }],
-    });
-
-    expect(actual.pricing_schedule).toBeUndefined();
+  it("requires a regular price after a limited price", () => {
+    expect(() =>
+      buildContractPayload({
+        ...baseFormState(),
+        ongoing: { amount: "", currency: "JPY" },
+        limited: [{ amount: "0", currency: "JPY", cycles: "3" }],
+      }),
+    ).toThrow("通常料金");
   });
 });
 
