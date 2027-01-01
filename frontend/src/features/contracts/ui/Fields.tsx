@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import type { Money } from "../api/contracts-api";
 import {
+  cycleForDate,
   effectiveRenewal,
   moveFirst,
   plusDays,
@@ -53,17 +54,23 @@ export function Choice<T extends string>({
   set,
   options,
   disabledOption,
+  name,
 }: {
   label: string;
   value: T;
   set: (v: T) => void;
   options: Record<T, string>;
   disabledOption?: T;
+  name?: string;
 }) {
+  const error = useContext(FieldErrors)[name ?? ""];
   return (
     <label className="grid min-w-0 gap-1.5 text-sm">
       {label}
       <select
+        name={name}
+        aria-invalid={!!error}
+        aria-describedby={error ? "error-" + name : undefined}
         className="h-11 w-full rounded-xl border bg-background px-2"
         value={value}
         onChange={(e) => set(e.target.value as T)}
@@ -74,6 +81,11 @@ export function Choice<T extends string>({
           </option>
         ))}
       </select>
+      {error && (
+        <span id={"error-" + name} className="text-destructive">
+          {error}
+        </span>
+      )}
     </label>
   );
 }
@@ -113,7 +125,13 @@ export function Cycle({
   prefix: string;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-3">
+    <div
+      className={
+        p.kind === "months"
+          ? "grid grid-cols-[minmax(0,0.6fr)_minmax(0,1fr)_minmax(0,1.25fr)] items-start gap-2"
+          : "grid grid-cols-2 gap-3"
+      }
+    >
       <Field
         label="間隔"
         name={prefix + ".every"}
@@ -121,6 +139,7 @@ export function Cycle({
         set={(every) => set({ ...p, every })}
       />
       <Choice
+        name={prefix + ".kind"}
         label="周期"
         value={p.kind}
         set={(kind) => set({ ...p, kind, day: "", month: "" })}
@@ -128,11 +147,12 @@ export function Cycle({
       />
       {p.kind === "years" && (
         <Choice
+          name={prefix + ".month"}
           label="指定月"
           value={p.month}
           set={(month) => set({ ...p, month })}
           options={{
-            "": "基準日と同じ",
+            "": "同じ月",
             ...Object.fromEntries(
               Array.from({ length: 12 }, (_, i) => [String(i + 1), i + 1 + "月"]),
             ),
@@ -141,11 +161,12 @@ export function Cycle({
       )}
       {(p.kind === "months" || p.kind === "years") && (
         <Choice
+          name={prefix + ".day"}
           label="指定日"
           value={p.day}
           set={(day) => set({ ...p, day })}
           options={{
-            "": "基準日と同じ",
+            "": "同じ日",
             ...Object.fromEntries(
               Array.from({ length: 31 }, (_, i) => [String(i + 1), i + 1 + "日"]),
             ),
@@ -160,14 +181,10 @@ export function TermsFields({
   d,
   patch,
   existing,
-  keep,
-  setKeep,
 }: {
   d: Draft;
   patch: (v: Partial<Draft>) => void;
   existing: boolean;
-  keep: boolean;
-  setKeep: (v: boolean) => void;
 }) {
   function text(
     key:
@@ -201,6 +218,7 @@ export function TermsFields({
         set={(price) => patch({ price })}
       />
       <Choice
+        name="frequency"
         label="請求"
         value={d.frequency}
         options={{ recurring: "繰り返し", once: "単発", unspecified: "請求日未設定" }}
@@ -226,8 +244,7 @@ export function TermsFields({
           type="date"
           value={d.on}
           set={(on) => {
-            setKeep(true);
-            patch({ on });
+            patch({ on, cycle: d.separate ? d.cycle : cycleForDate(d.cycle, on) });
           }}
         />
       )}
@@ -237,7 +254,12 @@ export function TermsFields({
             <input
               type="checkbox"
               checked={d.first}
-              onChange={(e) => patch({ first: e.target.checked })}
+              onChange={(e) =>
+                patch({
+                  first: e.target.checked,
+                  separate: (existing || e.target.checked) && d.separate,
+                })
+              }
             />{" "}
             これが初回請求
           </label>
@@ -251,12 +273,25 @@ export function TermsFields({
               <input
                 type="checkbox"
                 checked={d.separate}
-                onChange={(e) => patch({ separate: e.target.checked })}
+                onChange={(e) =>
+                  patch({
+                    separate: e.target.checked,
+                    cycle: cycleForDate(d.cycle, e.target.checked ? d.following : d.on),
+                  })
+                }
               />{" "}
               次の回の日付を指定する
             </label>
           )}
-          {d.separate && text("following", "後続の最初の請求日", "date")}
+          {d.separate && (
+            <Field
+              name="following"
+              label="次の回の請求日"
+              type="date"
+              value={d.following}
+              set={(following) => patch({ following, cycle: cycleForDate(d.cycle, following) })}
+            />
+          )}
         </>
       )}
       <Discounts d={d} patch={patch} />
@@ -292,26 +327,20 @@ export function TermsFields({
             label="無料最終日"
             type="date"
             value={d.last}
-            set={(last) =>
-              patch({
-                last,
-                ...(!keep && d.frequency === "recurring" ? moveFirst(d, plusDays(last, 1)) : {}),
-              })
-            }
+            set={(last) => patch({ last })}
           />
-          {suggest && keep && (!d.on || d.on <= d.last) && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setKeep(false);
-                patch(moveFirst(d, suggest));
-              }}
-            >
-              初回も{suggest}に変更
-            </Button>
-          )}
+          {suggest &&
+            d.frequency !== "once" &&
+            (!d.on || d.on <= d.last || d.frequency === "unspecified") && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => patch(moveFirst(d, suggest))}
+              >
+                {suggest}を初回請求日にする
+              </Button>
+            )}
           <Choice
             label="無料期間中の解約期限"
             value={d.trialLimit}
@@ -362,6 +391,7 @@ export function TermsFields({
         <summary className="cursor-pointer">その他の条件・更新日</summary>
         <div className="mt-4 grid gap-3">
           <Choice
+            name="renewal"
             label="更新"
             value={effectiveRenewal(d.frequency, d.renewal)}
             disabledOption={d.frequency === "recurring" ? undefined : "with_billing"}
@@ -374,7 +404,15 @@ export function TermsFields({
           />
           {d.renewal === "independent" && (
             <>
-              {text("renewOn", "最初の更新日", "date")}
+              <Field
+                name="renewOn"
+                label="最初の更新日"
+                type="date"
+                value={d.renewOn}
+                set={(renewOn) =>
+                  patch({ renewOn, renewCycle: cycleForDate(d.renewCycle, renewOn) })
+                }
+              />
               <Cycle
                 prefix="renewCycle"
                 value={d.renewCycle}

@@ -113,7 +113,13 @@ impl Period {
                 day: day_of_month(day)?,
             },
         };
-        Schedule::new(on, cadence).map_err(|_| field(path, "invalid_anchor"))
+        Schedule::new(on, cadence).map_err(|_| {
+            let part = match cadence {
+                Cadence::Years { month, .. } if Month::from(on) != month => "month",
+                _ => "day",
+            };
+            field(format!("{path}.{part}"), "invalid_anchor")
+        })
     }
 }
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -125,6 +131,7 @@ pub enum Origin {
 #[derive(Serialize, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 pub struct Following {
+    #[serde(skip_serializing_if = "Option::is_none")]
     first: Option<LocalDate>,
     cadence: Period,
 }
@@ -288,6 +295,24 @@ impl From<&Terms> for TermsInput {
         }
     }
 }
+impl TermsInput {
+    pub fn for_editor(t: &Terms) -> Self {
+        let mut input = Self::from(t);
+        // Storage always keeps the concrete date. Only a gap off the normal cadence
+        // needs an explicit date when the user corrects the interval.
+        if let Billing::Recurring { origin, following } = t.plan.billing() {
+            if Schedule::new(origin.date(), following.cadence()).and_then(Schedule::next)
+                == Ok(following)
+            {
+                if let BillingInput::Recurring { following, .. } = &mut input.billing {
+                    following.first = None;
+                }
+            }
+        }
+        input
+    }
+}
+
 pub fn terms(v: &Value, purpose: Purpose, path: &str) -> Result<Terms> {
     validate_cadences(v, path)?;
     build_terms(parse(v, path)?, purpose, path)

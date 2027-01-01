@@ -77,7 +77,7 @@ const contract = (): Detail => {
       billing: {
         kind: "recurring",
         origin: { kind: "known_charge", on: "2026-12-15" },
-        following: { first: "2027-01-15", cadence: { kind: "months", day: 15, every: 1 } },
+        following: { cadence: { kind: "months", day: 15, every: 1 } },
       },
       renewal: { kind: "with_billing" },
       pricing: { ongoing, limited: [{ cycles: 1, price: { currency: "JPY", amount: "100" } }] },
@@ -131,6 +131,7 @@ test("extending the trial preserves the provider's March 15 renewal", () => {
   const d = draft(contract());
   d.title = "Video";
   d.first = true;
+  d.separate = true;
   d.on = "2027-02-01";
   d.following = "2027-03-15";
   const moved = { ...d, ...moveFirst(d, "2027-03-01") };
@@ -146,6 +147,9 @@ test.each([
   ["command.confirmed_pricing.limited[1].price.amount", "price1"],
   ["command.changes.billing.following.cadence.every", "cycle.every"],
   ["command.renewal.cadence.every", "renewCycle.every"],
+  ["command.changes.renewal.cadence.month", "renewCycle.month"],
+  ["command.terms.billing.following.cadence.day", "cycle.day"],
+  ["command.cadence.day", "cycle.day"],
 ])("focuses the corresponding input for %s", (path, name) => {
   expect(fieldForIssue(path, draft(null))).toBe(name);
 });
@@ -167,3 +171,42 @@ test.each(["independent", "none", "with_billing"] as const)(
     }
   },
 );
+
+test("changing to annual billing keeps only a genuinely separate second date", () => {
+  const old = contract();
+  const billing = old.terms.billing;
+  if (billing.kind !== "recurring") throw new Error("Expected recurring billing");
+  for (const first of [undefined, "2027-03-15"]) {
+    if (first) billing.following.first = first;
+    const d = draft(old);
+    d.cycle = period({ kind: "years", every: 1 });
+    const changes = build(d, old, false).command.changes;
+    expect(changes).toEqual({
+      billing: {
+        ...billing,
+        following: {
+          ...billing.following,
+          cadence: { kind: "years", every: 1, month: first ? 3 : 12, day: 15 },
+        },
+      },
+    });
+  }
+});
+
+test("removing a trial keeps only an accepted first charge", () => {
+  const d = draft(null);
+  d.title = "動画";
+  d.trial = true;
+  d.last = "2027-01-20";
+  const removeTrial = (value: typeof d) =>
+    build({ ...value, trial: false }, null, false).command.terms;
+  expect(removeTrial(d)?.billing).toEqual({ kind: "unspecified" });
+  expect(removeTrial({ ...d, ...moveFirst(d, "2027-01-21") })).toMatchObject({
+    trial: null,
+    billing: {
+      kind: "recurring",
+      origin: { kind: "first", on: "2027-01-21" },
+      following: { cadence: { kind: "months", day: 21 } },
+    },
+  });
+});

@@ -810,6 +810,7 @@ impl Forecast<'_> {
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Remaining {
+    pub last_regular: Option<Charge>,
     pub count: u32,
     pub subtotals: Vec<Money>,
     pub unpriced: u32,
@@ -875,7 +876,11 @@ impl Forecast<'_> {
         };
         if let Some(end) = end.filter(|end| *end >= today) {
             let mut skip = self.plan.cycle_from(today)?;
-            let mut left = self.plan.cycle_from(tomorrow(end)?)? - skip;
+            let until = self.plan.cycle_from(tomorrow(end)?)?;
+            let mut left = until - skip;
+            if left > 0 {
+                result.last_regular = self.plan.charge(until - 1)?;
+            }
             if let Some(pricing) = self.plan.pricing() {
                 for phase in &pricing.limited {
                     if left == 0 {

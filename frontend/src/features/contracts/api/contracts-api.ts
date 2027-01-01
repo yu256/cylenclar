@@ -74,7 +74,15 @@ export type Summary = {
   day_ends: string[];
   next_deadline: string | null;
   renewal_deadline: string | null;
-  remaining: { count: number; subtotals: Money[]; unpriced: number; regular_unknown: boolean };
+  remaining: {
+    last_regular?: Charge | null;
+    count: number;
+    subtotals: Money[];
+    unpriced: number;
+    regular_unknown: boolean;
+  };
+  elapsed_deadline?: string | null;
+  plan_deadline?: string | null;
   plan_notice?: string | null;
   notes?: string | null;
 };
@@ -92,6 +100,7 @@ export type Detail = {
   reference_charges: Charge[];
   cancellation: Cancellation | null;
   recurring_notice_enabled: boolean;
+  contract_notices_enabled?: boolean;
   suggested_pricing: Pricing | null;
   restored_renewal: string | null;
   removed_settlement?: Cancellation["settlement"];
@@ -132,8 +141,15 @@ export function contractsPageLoader({ request }: LoaderFunctionArgs) {
 export function getContract(id: string, signal?: AbortSignal) {
   return requestJson<Detail>("/contracts/" + id, { signal });
 }
-export function contractPageLoader({ params, request }: LoaderFunctionArgs) {
-  return params.contractId ? getContract(params.contractId, request.signal) : null;
+export async function contractPageLoader({ params, request }: LoaderFunctionArgs) {
+  if (!params.contractId) return null;
+  const [detail, settings] = await Promise.all([
+    getContract(params.contractId, request.signal),
+    requestJson<{ contract_enabled: boolean }>("/notification-preferences", {
+      signal: request.signal,
+    }).catch(() => null),
+  ]);
+  return { ...detail, contract_notices_enabled: settings?.contract_enabled };
 }
 export function contractOccurrencePageLoader({ params }: LoaderFunctionArgs) {
   return redirect("/contracts/" + params.contractId);

@@ -278,6 +278,11 @@ fn remaining_counts_only_overlapping_discount_cycles_and_future_settlement() {
     assert_eq!(
         f.remaining(date("2027-03-15")),
         Ok(Remaining {
+            last_regular: Some(Charge {
+                on: date("2027-05-15"),
+                price: Some(yen(1200)),
+                source: Source::Recurring
+            }),
             count: 4,
             subtotals: vec![yen(2900)],
             unpriced: 1,

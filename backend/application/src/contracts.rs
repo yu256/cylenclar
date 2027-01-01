@@ -306,9 +306,41 @@ pub fn summary(record: &ContractRecord, now: UtcDateTime) -> Result<Value, Inval
         Mode::Active => None,
         Mode::Paused { since } => Some(since),
     };
-    Ok(
-        json!({"day_ends":day_ends,"id":record.id(),"title":record.title(),"notes":record.notes(),"plan_notice":state.planned().map(|day|crate::notices::plan_notice(record,day).map(|p|p.0)).transpose()?,"state":mode,"version":record.version(),"as_of":now,"local_today":today,"zone":t.zone,"next_charge":next,"next_price_change":f.next_price_change(today)?,"next_renewal":renewal,"renewal_deadline":renewal_limit,"next_deadline":deadlines.into_iter().filter(|at|*at>now).min(),"service_end":record.service_end(),"cancel_on":state.planned(),"paused_since":paused,"remaining":f.remaining(today)?}),
-    )
+    let (plan_notice, plan_deadline) = match state.planned() {
+        Some(day) => {
+            let (start, limit) = crate::notices::plan_notice(record, day)?;
+            (Some(start), limit)
+        }
+        None => (None, None),
+    };
+    let elapsed = deadlines
+        .iter()
+        .copied()
+        .filter(|at| *at <= now && t.local_date(*at) == today && !day_ends.contains(at))
+        .max();
+    Ok(json!({
+        "id": record.id(),
+        "title": record.title(),
+        "notes": record.notes(),
+        "state": mode,
+        "version": record.version(),
+        "as_of": now,
+        "local_today": today,
+        "zone": t.zone,
+        "next_charge": next,
+        "next_price_change": f.next_price_change(today)?,
+        "next_renewal": renewal,
+        "renewal_deadline": renewal_limit,
+        "next_deadline": deadlines.into_iter().filter(|at| *at > now).min(),
+        "elapsed_deadline": elapsed,
+        "day_ends": day_ends,
+        "cancel_on": state.planned(),
+        "plan_notice": plan_notice,
+        "plan_deadline": plan_deadline,
+        "service_end": record.service_end(),
+        "paused_since": paused,
+        "remaining": f.remaining(today)?,
+    }))
 }
 
 pub fn detail(record: &ContractRecord, now: UtcDateTime) -> Result<Value, Invalid> {
@@ -336,7 +368,7 @@ pub fn detail(record: &ContractRecord, now: UtcDateTime) -> Result<Value, Invali
     }
     let removed = record.state().cancellation().map(cancellation);
     Ok(
-        json!({"write_id":record.write_id(),"suggested_pricing":record.suggested_pricing(from)?,"restored_renewal":record.restored_renewal(from)?,"id":record.id(),"version":record.version(),"title":record.title(),"notes":record.notes(),"terms":TermsInput::from(t),"summary":summary(record,now)?,"charges":rows,"reference_charges":charges.provisional.into_iter().take(3).collect::<Vec<_>>(),"cancellation":removed,"recurring_notice_enabled":record.recurring_notice_enabled()}),
+        json!({"write_id":record.write_id(),"suggested_pricing":record.suggested_pricing(from)?,"restored_renewal":record.restored_renewal(from)?,"id":record.id(),"version":record.version(),"title":record.title(),"notes":record.notes(),"terms":TermsInput::for_editor(t),"summary":summary(record,now)?,"charges":rows,"reference_charges":charges.provisional.into_iter().take(3).collect::<Vec<_>>(),"cancellation":removed,"recurring_notice_enabled":record.recurring_notice_enabled()}),
     )
 }
 

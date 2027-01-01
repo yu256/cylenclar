@@ -69,7 +69,7 @@ export function draft(detail: Detail | null, date = "", future = false): Draft {
     end: t?.service_end ?? "",
     on: recurring?.origin.on ?? (b?.kind === "once" ? b.on : date),
     first: recurring?.origin.kind === "first",
-    separate: !!recurring,
+    separate: !!recurring?.following.first,
     following: recurring?.following.first ?? "",
     cycle: period(recurring?.following.cadence),
     frequency: b?.kind ?? "recurring",
@@ -149,7 +149,7 @@ export function billing(d: Draft): Billing {
   return {
     kind: "recurring",
     origin: { kind: d.first ? "first" : "known_charge", on },
-    following: { first, cadence: cadence(d.cycle, first ?? on, "cycle") },
+    following: { ...(first ? { first } : {}), cadence: cadence(d.cycle, first ?? on, "cycle") },
   };
 }
 export function pricing(d: Draft): Pricing | null {
@@ -242,7 +242,7 @@ export function build(d: Draft, old: Detail | null, preview: boolean) {
     if (!same(t[k], old.terms[k])) changes[k] = t[k];
   return { command: { kind: "edit", changes }, omitted, errors };
 }
-export function same(a: unknown, b: unknown): boolean {
+function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
   return (
@@ -271,6 +271,7 @@ export function moveFirst(d: Draft, on: string): Partial<Draft> {
     first: true,
     frequency: "recurring",
     on,
+    cycle: separate ? d.cycle : cycleForDate(d.cycle, on),
     separate,
     following: d.following > on ? d.following : "",
   };
@@ -300,8 +301,17 @@ export function fieldForIssue(path: string, d: Draft) {
   const limited = /limited\[(\d+)\]/.exec(path);
   if (limited) return (path.endsWith("cycles") ? "cycles" : "price") + limited[1];
   if (path.includes("settlement")) return path.endsWith("amount") ? "amount" : "settleOn";
+  if (path.endsWith(".pricing.limited")) return "frequency";
+  if (path.endsWith(".renewal")) return "renewal";
   if (path.includes("pricing")) return "price";
-  if (path.includes("renewal.cadence")) return "renewCycle.every";
+  if (path.includes("cadence")) {
+    const prefix = path.includes("renewal.cadence") ? "renewCycle" : "cycle";
+    if (path.endsWith(".month")) return prefix + ".month";
+    if (path.endsWith(".day") || path.endsWith(".cadence")) return prefix + ".day";
+    return prefix + ".every";
+  }
+  if (path.endsWith("trial.last_day") || path.endsWith("last_service_day")) return "last";
+  if (path.endsWith(".start")) return "start";
   if (path.includes("renewal.first")) return "renewOn";
   if (path.endsWith("following.first")) return "following";
   if (path.endsWith(".every")) return "cycle.every";
@@ -313,7 +323,7 @@ export function fieldForIssue(path: string, d: Draft) {
     return path.endsWith("time") ? "time" : "days";
   }
   if (path.endsWith("service_end")) return "end";
-  if (path.includes("regular")) return "through";
+  if (path.includes("regular")) return path.endsWith(".on") ? "through" : "regular";
   if (path.endsWith(".title")) return "title";
   return "on";
 }

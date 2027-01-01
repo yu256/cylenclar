@@ -2252,6 +2252,9 @@ fn annual_plan_reminder_uses_the_original_deadline_even_after_it_passes() {
     assert_eq!(detail["charges"][2]["on"], "2029-02-28");
     assert_eq!(detail["summary"]["plan_notice"], "2027-02-27T00:00:00Z");
     let after = fixed_clock("2027-02-28T01:00:00Z").now();
+    let summary = contracts::summary(&planned, after).unwrap();
+    assert_eq!(summary["plan_deadline"], "2027-02-28T00:00:00Z");
+    assert_eq!(summary["plan_notice"], detail["summary"]["plan_notice"]);
     let notices = notices::candidates(&planned, after).unwrap();
     let reminder = notices.iter().find(|n| n.kind == "plan").unwrap();
     assert_eq!(json!(reminder.start), detail["summary"]["plan_notice"]);
@@ -2484,6 +2487,71 @@ async fn cancellation_preview_distinguishes_end_date_from_last_bill_and_preserve
         .unwrap();
     let saved = contracts::detail(&contracts::load(&repo, owner, id).await.unwrap(), now).unwrap();
     assert_eq!(saved["summary"]["remaining"]["count"], 6);
+    assert_eq!(
+        saved["summary"]["remaining"]["last_regular"]["on"],
+        "2027-07-30"
+    );
     assert_eq!(saved["summary"]["service_end"], "2027-08-30");
     assert_eq!(saved["write_id"], body["write_id"]);
+}
+
+#[test]
+fn a_correction_recomputes_only_the_ordinary_following_date() {
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-01-01T00:00:00Z").now();
+    let mut body = monthly(id);
+    let billing = &mut body["command"]["terms"]["billing"];
+    billing["origin"]["on"] = json!("2027-02-15");
+    billing["following"]["cadence"]["day"] = json!(15);
+    let record = contracts::candidate(owner, id, None, &body, now, false).unwrap();
+    let mut edited = contracts::detail(&record, now).unwrap()["terms"]["billing"].clone();
+    edited["following"]["cadence"] = json!({"kind":"years","month":2,"day":15,"every":1});
+    let corrected = contracts::candidate(
+        owner,
+        id,
+        Some(&record),
+        &json!({"expected_version":1,"command":{"kind":"edit","changes":{"billing":edited}}}),
+        now,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        contracts::detail(&corrected, now).unwrap()["charges"][1]["on"],
+        "2028-02-15"
+    );
+
+    let change = json!({
+        "expected_version": 1,
+        "command": {
+            "kind": "change_schedule",
+            "local_today": "2027-01-01",
+            "replaces_on": "2027-03-15",
+            "new_on": "2027-03-20",
+            "cadence": {"kind":"months","every":1,"day":20}
+        }
+    });
+    let moved = contracts::candidate(owner, id, Some(&record), &change, now, false).unwrap();
+    let details = contracts::detail(&moved, now).unwrap();
+    assert_eq!(
+        details["terms"]["billing"]["following"]["first"],
+        "2027-03-20"
+    );
+    assert_eq!(details["charges"][0]["on"], "2027-02-15");
+}
+
+#[test]
+fn a_fixed_cutoff_is_still_visible_when_the_plan_is_recorded_that_night() {
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-02-27T12:00:00Z").now();
+    let mut request = monthly(id);
+    request["command"]["terms"]["deadline"] = json!({"kind":"absolute","at":"2027-02-27T08:00:00"});
+    let initial = contracts::candidate(owner, id, None, &request, now, false).unwrap();
+    let plan = json!({"expected_version":1,"command":{"kind":"plan","on":"2027-02-27"}});
+    let planned = contracts::candidate(owner, id, Some(&initial), &plan, now, false).unwrap();
+    let summary = contracts::summary(&planned, now).unwrap();
+    assert_eq!(summary["elapsed_deadline"], "2027-02-26T23:00:00Z");
+    assert_eq!(summary["plan_deadline"], summary["elapsed_deadline"]);
+    assert_eq!(summary["next_charge"]["on"], "2027-02-28");
 }

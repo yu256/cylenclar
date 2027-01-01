@@ -6,7 +6,6 @@ import type { CalendarPageData, CalendarVisualKind } from "../api/calendar-api";
 import { buildCalendarDayCellModel } from "../model/calendar-day-cell";
 import {
   buildOccurrenceDisplayGroups,
-  money,
   formatOccurrenceDisplayGroupLabel,
   resolveOccurrenceDisplayGroupLink,
 } from "@/features/contracts";
@@ -109,11 +108,7 @@ function buildCalendarDisplayItems(items: CalendarPageData["items"]) {
     getOccursAtKey: (item) => (item.time.kind === "date" ? item.time.date : item.time.utc_at),
   }).map((group) => {
     const item = group.items[0];
-    const deadline = group.items.find((row) => row.renewal_deadline)?.renewal_deadline;
-    const occurrenceLabel = item.occurrence_kind
-      ? formatOccurrenceDisplayGroupLabel(group, (current) => current.occurrence_kind)
-      : null;
-
+    const occurrenceLabel = formatOccurrenceDisplayGroupLabel(group);
     return {
       calendar_item_id: group.id,
       source_type: item.source_type,
@@ -131,21 +126,7 @@ function buildCalendarDisplayItems(items: CalendarPageData["items"]) {
         getContractId: (current) => current.contract_id,
         getDeepLink: (current) => current.deep_link,
       }),
-      display_title:
-        item.title +
-        (occurrenceLabel
-          ? "　" +
-            (item.source === "settlement"
-              ? "最終精算"
-              : item.source === "once"
-                ? "単発請求"
-                : occurrenceLabel)
-          : "") +
-        (item.source ? "　" + money(item.price ?? null) : "") +
-        (deadline
-          ? "　更新の解約期限 " +
-            formatDualTimezoneLabel(deadline, item.timezone_id, detectUserTimezone(), true)
-          : ""),
+      display_title: occurrenceLabel ? item.title + "　" + occurrenceLabel : item.title,
     } satisfies CalendarDisplayItem;
   });
 }

@@ -30,18 +30,11 @@ export const actions = {
 export type Action = keyof typeof actions;
 export function useRemaining(old: Detail | null, action: Action, preview: Detail | null) {
   const [last, setLast] = useState(old?.cancellation?.last_service_day ?? "");
-  const [choice, setRegular] = useState<Regular["kind"] | undefined>(
-    old?.cancellation?.regular.kind,
+  const [regular, setRegular] = useState<Regular["kind"]>(
+    old?.cancellation?.regular.kind ?? "unknown",
   );
   const inheritedEnd = old?.terms.service_end;
   const effectiveEnd = preview?.summary.service_end;
-  const propose =
-    action === "cancel" &&
-    !!(last || inheritedEnd) &&
-    old?.summary.state === "active" &&
-    old.terms.billing.kind !== "unspecified" &&
-    !choice;
-  const regular = choice ?? (propose ? "until_service_end" : "unknown");
   const lastRows = preview?.last_charges ?? [];
   const dates = [
     ...new Set(
@@ -70,12 +63,7 @@ export function useRemaining(old: Detail | null, action: Action, preview: Detail
   );
   const [editRemaining, setEditRemaining] = useState(false);
   const settlementForm = action === "cancel" || action === "correct_remaining" || editRemaining;
-  function remainingFields(previewing: boolean) {
-    if (!previewing && propose && !(settle && replace))
-      throw new FieldError(
-        "regular",
-        "最終利用日までの予測を確認し、残る通常請求を選んでください。",
-      );
+  function remainingFields() {
     return {
       ...(!editRemaining ? { last_service_day: last || null } : {}),
       regular:
@@ -125,22 +113,13 @@ export function useRemaining(old: Detail | null, action: Action, preview: Detail
             )}
             {!(settle && replace) && (
               <>
-                {propose && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    name="regular"
-                    onClick={() => setRegular("until_service_end")}
-                  >
-                    予測どおり最終利用日まで含める
-                  </Button>
-                )}
                 <Choice
-                  label={propose ? "残る通常請求（予測）" : "残る通常請求"}
+                  name="regular"
+                  label="残る通常請求"
                   value={regular}
                   set={(v: Regular["kind"]) => setRegular(v)}
                   options={{
-                    unknown: "未確認",
+                    unknown: "未確認（あとで確認する）",
                     none: "なし",
                     until_service_end: "最終利用日当日まで",
                     through: "最後の請求日を指定",

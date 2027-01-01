@@ -115,7 +115,17 @@ test("merges a renewal across an unrelated item and retains the billing row firs
   ]);
   expect(group.items.map((i) => i.id)).toEqual(["bill", "renew"]);
   expect(other.id).toBe("deadline");
-  expect(formatOccurrenceDisplayGroupLabel(group, (i) => i.occurrenceKind)).toBe("請求・更新");
+  const rows = group.items.map((i) => ({
+    occurrence_kind: i.occurrenceKind,
+    timezone_id: "Asia/Tokyo",
+  }));
+  expect(formatOccurrenceDisplayGroupLabel({ ...group, items: rows })).toBe("請求・更新");
+  expect(
+    formatOccurrenceDisplayGroupLabel({
+      ...group,
+      items: [{ ...rows[0], source: "once", price: { amount: "980", currency: "JPY" } }, rows[1]],
+    }),
+  ).toBe("単発請求・更新　980円");
   expect(
     resolveOccurrenceDisplayGroupLink(group, {
       getContractId: (i) => i.contractId,

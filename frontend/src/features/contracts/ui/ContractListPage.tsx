@@ -24,8 +24,8 @@ export function ContractListPage() {
       ).includes(normalizeSearchText(query)),
   );
   return (
-    <div className="space-y-5">
-      <Card className="app-panel gap-4 p-5">
+    <div className="space-y-3">
+      <Card className="app-panel gap-2 p-4">
         <div className="flex items-center justify-between">
           <h1 className="text-2xl font-semibold">
             契約 <span className="text-sm text-muted-foreground">{items.length}件</span>
@@ -55,11 +55,11 @@ export function ContractListPage() {
       {issues.length > 0 && (
         <p role="alert">契約を{issues.length}件読み込めません。表示額は読み込めた分です。</p>
       )}
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-2 lg:grid-cols-2">
         {filtered.map((s) => (
-          <Link key={s.id} to={"/contracts/" + s.id} className="rounded-3xl">
-            <Card className="app-panel h-full gap-3 p-6 transition-colors hover:border-primary">
-              <h2 className="text-lg font-semibold break-words">{s.title}</h2>
+          <Link key={s.id} to={"/contracts/" + s.id} className="min-w-0 rounded-3xl">
+            <Card className="app-panel h-full gap-1 p-4 transition-colors hover:border-primary">
+              <h2 className="text-base font-semibold break-words">{s.title}</h2>
               <Forecast s={s} />
             </Card>
           </Link>

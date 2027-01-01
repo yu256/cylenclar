@@ -11,7 +11,6 @@ import {
   required,
   reconcile,
   changedFields,
-  same,
   type Draft,
 } from "../model/contract-form";
 import {
@@ -20,7 +19,7 @@ import {
 } from "../model/occurrence-display";
 import { actions, type Action, useRemaining, useSchedule } from "./contract-actions";
 import { FieldErrors, Field, TermsFields } from "./Fields";
-import { Forecast, nextText, useRefresh } from "./Forecast";
+import { Forecast, nextText, useRefresh, changeText, remainingText } from "./Forecast";
 import { ApiError, requestJson } from "@/shared/lib/http";
 import { Button } from "@/shared/ui/button";
 import { Card } from "@/shared/ui/card";
@@ -37,7 +36,7 @@ function explain(e: unknown) {
       const errors: Record<string, string> = {
         invalid_final_charge: "実際の請求日を最終請求日に指定してください。",
         invalid_settlement: "精算日は最後に残す請求より後にしてください。",
-        invalid_anchor: "指定日と基準日が一致しません。",
+        invalid_anchor: "指定した月日が基準日と一致しません。",
         invalid_following: "後続の請求日を確認してください。",
         date_out_of_range: "日付の範囲を超えています。間隔を確認してください。",
         requires_recurrence: "限定料金には繰り返し請求が必要です。",
@@ -85,7 +84,6 @@ function History({ detail }: { detail: Detail }) {
         getOccursAtKey: (r) => (r.time.kind === "date" ? r.time.date : r.time.utc_at),
       }).map((group) => {
         const row = group.items[0];
-        const deadline = group.items.find((r) => r.renewal_deadline)?.renewal_deadline;
         return (
           <div
             className="flex flex-wrap justify-between gap-2 border-b pb-2 text-sm"
@@ -101,20 +99,7 @@ function History({ detail }: { detail: Detail }) {
                     true,
                   )}
             </span>
-            <span>
-              {row.source === "settlement"
-                ? "最終精算"
-                : row.source === "once"
-                  ? "単発請求"
-                  : formatOccurrenceDisplayGroupLabel(group, (r) => r.occurrence_kind)}{" "}
-              {row.source && money(row.price ?? null)}
-              {deadline && (
-                <span>
-                  　更新の解約期限{" "}
-                  {formatDualTimezoneLabel(deadline, row.timezone_id, detectUserTimezone(), true)}
-                </span>
-              )}
-            </span>
+            <span>{formatOccurrenceDisplayGroupLabel(group)}</span>
           </div>
         );
       })}
@@ -148,7 +133,6 @@ function ContractScreen({ record, date }: { record: Detail | null; date: string 
     return (
       <Editor
         key={editing + selected?.on}
-        change={(c) => begin("change_schedule", c)}
         old={base}
         action={editing}
         date={date}
@@ -218,7 +202,14 @@ function ContractScreen({ record, date }: { record: Detail | null; date: string 
         </Card>
         <Card className="app-panel gap-4 p-5 text-sm">
           <h2 className="text-lg font-semibold">契約条件</h2>
-          {record.terms.trial && <p>無料最終日　{record.terms.trial.last_day}</p>}
+          {record.contract_notices_enabled === false && (
+            <p>
+              契約の通知がオフです。
+              <Link to="/settings/notifications" className="underline">
+                通知設定を開く
+              </Link>
+            </p>
+          )}
           <p>
             通常料金　{record.terms.pricing ? money(record.terms.pricing.ongoing) : "金額未設定"}
           </p>
@@ -258,14 +249,12 @@ function ContractScreen({ record, date }: { record: Detail | null; date: string 
 }
 
 function Editor({
-  change,
   old,
   action,
   date,
   selected,
   close,
 }: {
-  change: (c: Charge) => void;
   old: Detail | null;
   action: Action;
   date: string;
@@ -277,7 +266,6 @@ function Editor({
   const future = action === "change_schedule" || action === "resume";
   const [d, setD] = useState(() => draft(old, date, future));
   const patch = (v: Partial<Draft>) => setD((prev) => ({ ...prev, ...v }));
-  const [keep, setKeep] = useState(!!d.on);
   const [confirmedTrial, setConfirmedTrial] = useState(false);
   const [on, setOn] = useState(old?.summary.cancel_on ?? old?.summary.local_today ?? "");
   const schedule = useSchedule(old, action, selected, d, patch);
@@ -297,7 +285,15 @@ function Editor({
   const today = old?.summary.local_today;
   const due = old?.summary.next_charge.kind === "scheduled" && old.summary.next_charge.on === today;
   const trialOverlap =
-    !!old?.terms.trial && d.trial && d.last > old.terms.trial.last_day && d.first && d.on <= d.last;
+    d.trial &&
+    d.frequency === "recurring" &&
+    d.first &&
+    !!d.on &&
+    d.on <= d.last &&
+    (d.last !== old?.terms.trial?.last_day ||
+      old.terms.billing.kind !== "recurring" ||
+      old.terms.billing.origin.on !== d.on ||
+      old.terms.billing.origin.kind !== "first");
   const edit = action === "create" || action === "edit";
   function payload(previewing: boolean) {
     const base = { id, expected_version: old?.version };
@@ -310,7 +306,7 @@ function Editor({
         previewing,
       );
       if (remaining.editing && result.command.changes)
-        Object.assign(result.command.changes, remaining.command(previewing));
+        Object.assign(result.command.changes, remaining.command());
       return {
         body: { ...base, command: result.command },
         warnings: result.omitted,
@@ -322,7 +318,7 @@ function Editor({
     if (action === "pause" && due) cmd.keep_today = keepToday;
     if (future) Object.assign(cmd, schedule.command());
     if (action === "cancel" || action === "correct_remaining")
-      Object.assign(cmd, remaining.command(previewing));
+      Object.assign(cmd, remaining.command());
     if (action === "clear_cancellation") cmd.remove_settlement = remove;
     return { body: { ...base, command: cmd }, warnings: [], errors: {} };
   }
@@ -362,7 +358,10 @@ function Editor({
       controller.abort();
     };
   }, [key]);
-  function focus(name: string) {
+  useEffect(() => {
+    if (busy) return;
+    const name = Object.keys(fieldErrors)[0];
+    if (!name) return;
     const field = form.current?.elements.namedItem(name);
     if (field instanceof HTMLElement) {
       const folder = field.closest("details");
@@ -370,8 +369,8 @@ function Editor({
 
       field.focus();
       field.scrollIntoView({ block: "center" });
-    }
-  }
+    } else form.current?.querySelector<HTMLElement>("#contract-error")?.focus();
+  }, [fieldErrors, busy]);
   const path = "/contracts/" + id;
   async function checkWrite(write: { id: string; conflict: boolean }) {
     setError("保存結果を確認しています。");
@@ -423,7 +422,6 @@ function Editor({
       setError(explain(e));
       if (e instanceof FieldError) {
         setFieldErrors({ [e.field]: e.message });
-        focus(e.field);
       }
       return;
     }
@@ -448,9 +446,11 @@ function Editor({
       if (e instanceof ApiError && e.status === 422) {
         setError(explain(e));
         const path = e.issues[0]?.path ?? "";
-        const field = fieldForIssue(path, d);
+        const field =
+          path.endsWith(".regular") && form.current?.elements.namedItem("through")
+            ? "through"
+            : fieldForIssue(path, d);
         setFieldErrors({ [field]: explain(e) });
-        focus(field);
       } else {
         await checkWrite({ id: writeId, conflict: e instanceof ApiError && e.status === 409 });
       }
@@ -465,6 +465,12 @@ function Editor({
       return "金額を確認してください";
     }
   }
+  const delta = old && preview && (edit || future) ? changeText(old, preview) : "";
+  const footer =
+    preview &&
+    (preview.summary.state === "cancelled"
+      ? remainingText(preview.summary)
+      : delta || nextText(preview.summary));
   const forecast = preview ? (
     <Forecast s={preview.summary} detail={preview} preview />
   ) : (
@@ -495,43 +501,28 @@ function Editor({
           <h1 className="text-xl font-semibold">{actions[action]}</h1>
           {old && !edit && (
             <p>
-              {old.title}　{nextText(old.summary)}
+              {old.title}　
+              {action !== "cancel" && action !== "correct_remaining" && nextText(old.summary)}
             </p>
           )}
           <fieldset className="contents" disabled={busy || !!pendingWrite || deleted}>
-            {action === "edit" && old && old.charges.some((c) => c.replaces_on) && (
-              <div className="space-y-2 rounded-xl bg-secondary p-3">
-                <h2>今後の請求を変更</h2>
-                <p>割引の残り回数を引き継ぎます。変更を始める請求を選んでください。</p>
-                {old.charges
-                  .filter((c) => c.replaces_on)
-                  .map((c) => (
-                    <Button
-                      type="button"
-                      key={c.on}
-                      variant="outline"
-                      disabled={!same(d, draft(old, date))}
-                      onClick={() => change(c)}
-                    >
-                      {c.on}　{money(c.price)}から
-                    </Button>
-                  ))}
-                {!same(d, draft(old, date)) && (
-                  <p>訂正を保存するか、変更を破棄してから選択してください。</p>
-                )}
-                <p>以下は登録時の条件の訂正です。基準日や料金を直すと割引も最初から計算します。</p>
-              </div>
-            )}
+            {action === "edit" && old?.terms.pricing?.limited.length ? (
+              <p>請求基準日や料金を訂正すると、割引を最初から計算し直します。</p>
+            ) : null}
             {edit && (
               <TermsFields
                 d={d}
                 patch={(v) => {
-                  if (v.last !== undefined || v.on !== undefined) setConfirmedTrial(false);
+                  if (
+                    v.last !== undefined ||
+                    v.on !== undefined ||
+                    v.trial !== undefined ||
+                    v.first !== undefined
+                  )
+                    setConfirmedTrial(false);
                   patch(v);
                 }}
                 existing={!!old}
-                keep={keep}
-                setKeep={setKeep}
               />
             )}
             {trialOverlap && (
@@ -574,7 +565,7 @@ function Editor({
           </fieldset>
           {action === "delete" && <p>この契約と今後のお知らせを削除します。元に戻せません。</p>}
           {error && (
-            <p id="contract-error" role="alert" className="text-destructive">
+            <p tabIndex={-1} id="contract-error" role="alert" className="text-destructive">
               {error}
             </p>
           )}
@@ -603,9 +594,7 @@ function Editor({
           {action !== "delete" && (
             <Card className="app-panel gap-4 p-5">
               <h2 className="font-semibold">保存後の予定</h2>
-              {old && (
-                <p className="text-sm text-muted-foreground">変更前　{nextText(old.summary)}</p>
-              )}
+              {delta && <p className="rounded-xl bg-secondary p-3 text-sm">変更箇所　{delta}</p>}
               {(warning || server) && (
                 <p className="text-sm text-destructive">{warning || server}</p>
               )}
@@ -613,8 +602,8 @@ function Editor({
             </Card>
           )}
           <div className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-between gap-2 border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-lg lg:static lg:justify-end lg:rounded-2xl lg:border lg:shadow-none">
-            <span className="truncate text-xs lg:hidden">
-              {error || warning || server || (preview ? nextText(preview.summary) : "")}
+            <span className="min-w-0 text-xs break-words lg:hidden">
+              {error || warning || server || footer}
             </span>
             <Button
               type="submit"
