@@ -2,7 +2,10 @@
 CREATE TABLE pricing_migration (
     contract_id TEXT PRIMARY KEY,
     valid INTEGER NOT NULL CHECK (valid = 1),
-    pricing TEXT NOT NULL
+    pricing TEXT NOT NULL CHECK (
+        json_type(pricing, '$.limited') IS 'array'
+        AND json_type(pricing, '$.ongoing') IS 'object'
+    )
 ) STRICT;
 
 INSERT INTO pricing_migration (contract_id, valid, pricing)
@@ -28,7 +31,7 @@ SELECT id,
               END
     ),
     json_object(
-        'limited', (
+        'limited', json((
             SELECT json_group_array(json_object(
                 'price', json_remove(value, '$.duration'),
                 'cycles', json_extract(value, '$.duration.cycles')
@@ -38,7 +41,7 @@ SELECT id,
                 WHERE key < json_array_length(pricing_schedule) - 1
                 ORDER BY key
             )
-        ),
+        )),
         'ongoing', json_remove(json_extract(pricing_schedule, '$[#-1]'), '$.duration')
     )
 FROM contracts WHERE pricing_schedule IS NOT NULL;
