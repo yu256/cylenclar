@@ -17,6 +17,7 @@ export type PushSubscriptionRecord = {
 };
 
 export type NotificationPageData = {
+  vapidPublicKey: string | null;
   preferences: NotificationPreferences;
   subscriptions: PushSubscriptionRecord[];
 };
@@ -24,16 +25,20 @@ export type NotificationPageData = {
 export async function notificationPageLoader({
   request,
 }: LoaderFunctionArgs): Promise<NotificationPageData> {
-  const [preferences, subscriptions] = await Promise.all([
-    requestJson<NotificationPreferences>("/notification-preferences", {
-      signal: request.signal,
-    }),
+  const [settings, subscriptions] = await Promise.all([
+    requestJson<NotificationPreferences & { vapid_public_key: string | null }>(
+      "/notification-preferences",
+      {
+        signal: request.signal,
+      },
+    ),
     requestJson<PushSubscriptionRecord[]>("/push-subscriptions", {
       signal: request.signal,
     }),
   ]);
 
-  return { preferences, subscriptions };
+  const { vapid_public_key: vapidPublicKey, ...preferences } = settings;
+  return { preferences, subscriptions, vapidPublicKey };
 }
 
 export async function saveNotificationPreferences(

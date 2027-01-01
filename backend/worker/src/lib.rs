@@ -225,7 +225,7 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let repository = RepositoryKind::from_env(&env);
     let clock = SystemClock;
 
-    match route_request(&mut req, &repository, &clock, owner_id).await {
+    match route_request(&env, &mut req, &repository, &clock, owner_id).await {
         Ok(response) => with_cors(response, allowed_origin),
         Err(error) => with_cors(application_error_response(error)?, allowed_origin),
     }
@@ -333,7 +333,23 @@ async fn queue(
     Ok(())
 }
 
+#[derive(Serialize)]
+struct NotificationPreferencesResponse {
+    #[serde(flatten)]
+    preferences: cylenclar_domain::NotificationPreferences,
+    vapid_public_key: Option<String>,
+}
+
+fn vapid_public_key(pem: &str) -> Option<String> {
+    use web_push_native::jwt_simple::algorithms::ECDSAP256PublicKeyLike;
+
+    let pair = ES256KeyPair::from_pem(pem).ok()?;
+    let point = pair.public_key().public_key().to_bytes_uncompressed();
+    Some(general_purpose::URL_SAFE_NO_PAD.encode(point))
+}
+
 async fn route_request(
+    env: &Env,
     req: &mut Request,
     repository: &RepositoryKind,
     clock: &SystemClock,
@@ -488,7 +504,14 @@ async fn route_request(
         (Method::Get, ["notification-preferences"]) => {
             let settings: NotificationSettingsView =
                 notifications::get_settings(repository, clock, owner_id).await?;
-            json_ok(&settings.preferences)
+            let public_key = env
+                .secret("VAPID_PRIVATE_KEY_PEM")
+                .ok()
+                .and_then(|pem| vapid_public_key(&pem.to_string()));
+            json_ok(&NotificationPreferencesResponse {
+                preferences: settings.preferences,
+                vapid_public_key: public_key,
+            })
         }
         (Method::Put, ["notification-preferences"]) => {
             let input = parse_json_body::<NotificationPreferencesInput>(req).await?;
@@ -695,6 +718,24 @@ fn resolve_allowed_origin<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browser_subscription_uses_the_uncompressed_public_key_of_the_push_signer() {
+        use base64::Engine as _;
+        use web_push_native::jwt_simple::algorithms::ES256PublicKey;
+
+        let signer = super::ES256KeyPair::generate();
+        let encoded = super::vapid_public_key(&signer.to_pem().unwrap()).unwrap();
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(encoded)
+            .unwrap();
+        assert_eq!(bytes.len(), 65);
+        assert_eq!(bytes[0], 4);
+        assert_eq!(
+            ES256PublicKey::from_bytes(&bytes).unwrap().to_bytes(),
+            signer.public_key().to_bytes()
+        );
+    }
+
     use super::{
         claim_scheduled_jobs, configured_allowed_origins, invalid_query_parameters_error,
         invalid_request_body_error, resolve_allowed_origin,

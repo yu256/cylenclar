@@ -106,16 +106,13 @@ import { writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 writeFileSync(join(homedir(), "cylenclar-vapid.pem"),
   privateKey.export({ type: "pkcs8", format: "pem" }), { flag: "wx", mode: 0o600 });
-const { x, y } = publicKey.export({ format: "jwk" });
-const point = Buffer.concat([Buffer.of(4), Buffer.from(x, "base64url"), Buffer.from(y, "base64url")]);
-console.log("VITE_VAPID_PUBLIC_KEY=" + point.toString("base64url"));
 JS
 ```
 
-ビルド前に、出力された `VITE_VAPID_PUBLIC_KEY=...` の行を `frontend/.env.production` に保存します。公開鍵は非圧縮の P-256 公開鍵を Base64URL で表したものです。**秘密鍵はフロントエンドに含めないでください。**
+通知設定を開くと、API が署名用の秘密鍵から公開鍵を取り出してブラウザに渡します。既存の鍵を使い続ける場合、フロントのビルドや再デプロイに鍵の設定は不要です。
 
 Worker の初回デプロイ後に、Cloudflare のダッシュボードで `cylenclar-api` に次のシークレットを登録します。
 
