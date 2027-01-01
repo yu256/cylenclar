@@ -1,5 +1,16 @@
 import { expect, test } from "vitest";
-import { draft, build, asMoney, integer } from "./contract-form";
+import type { Detail } from "../api/contracts-api";
+import {
+  draft,
+  build,
+  asMoney,
+  integer,
+  reconcile,
+  changedFields,
+  cycleForDate,
+  period,
+  cadence,
+} from "./contract-form";
 
 test.each(["1.5", "1a", "0", "-1", "4294967296", ""])("rejects invalid interval %s", (v) => {
   expect(() => integer(v, "cycle")).toThrow();
@@ -26,4 +37,90 @@ test("preview omits incomplete prices without changing save input", () => {
   expect(result.command.terms?.pricing).toBeNull();
   expect(result.command.terms?.billing.kind).toBe("recurring");
   expect(() => build(d, null, false)).toThrow();
+});
+
+test("a short month keeps the anchor, but moving to the tenth changes it", () => {
+  const p = period({ kind: "months", every: 1, day: 30 });
+  for (const [on, day] of [
+    ["2027-02-28", 30],
+    ["2027-03-10", 10],
+  ] as const) {
+    expect(cadence(cycleForDate(p, on), on, "cycle").day).toBe(day);
+  }
+});
+
+test("preview identifies independent incomplete fields without dropping the billing date", () => {
+  const d = draft(null, "2027-02-28");
+  d.price.amount = "1,";
+  d.limit = "before_renewal";
+  d.days = "-1";
+  const preview = build(d, null, true);
+  expect(Object.keys(preview.errors).sort()).toEqual(["days", "price"]);
+  expect(preview.command.terms?.billing.kind).toBe("recurring");
+});
+
+const contract = (): Detail => {
+  const ongoing = { currency: "JPY", amount: "980" };
+  const identity = { id: "video", title: "Video", version: 1 };
+  const zone = "Asia/Tokyo";
+  return {
+    ...identity,
+    notes: null,
+    terms: {
+      zone,
+      start: null,
+      service_end: null,
+      trial: null,
+      deadline: null,
+      billing: {
+        kind: "recurring",
+        origin: { kind: "known_charge", on: "2026-12-15" },
+        following: { first: "2027-01-15", cadence: { kind: "months", day: 15, every: 1 } },
+      },
+      renewal: { kind: "with_billing" },
+      pricing: { ongoing, limited: [{ cycles: 1, price: { currency: "JPY", amount: "100" } }] },
+    },
+    summary: {
+      ...identity,
+      zone,
+      as_of: "2027-01-01T00:00:00Z",
+      local_today: "2027-01-01",
+      state: "active",
+      paused_since: null,
+      cancel_on: null,
+      service_end: null,
+      next_charge: { kind: "scheduled", on: "2027-01-15", source: "recurring", price: ongoing },
+      next_renewal: "2027-01-15",
+      next_price_change: null,
+      day_ends: [],
+      next_deadline: null,
+      renewal_deadline: null,
+      remaining: { count: 0, subtotals: [], unpriced: 0, regular_unknown: false },
+    },
+    charges: [],
+    reference_charges: [],
+    cancellation: null,
+    recurring_notice_enabled: true,
+    suggested_pricing: { ongoing, limited: [] },
+    restored_renewal: null,
+  };
+};
+test("future changes do not reapply an introductory price, corrections retain the original terms", () => {
+  const old = contract();
+  expect(draft(old, "", true).limited).toEqual([]);
+  expect(draft(old).limited[0].cycles).toBe("1");
+  expect(build(draft(old), old, false).command.changes).toEqual({});
+});
+test("a lost save response distinguishes unchanged, applied and conflicting writes", () => {
+  const old = contract();
+  const next = { ...old, title: "New", version: 2 };
+  const outcome = (current: Detail) => reconcile(current, old, next, "New", "");
+  expect(outcome(old)).toBe("retry");
+  expect(outcome(next)).toBe("saved");
+  const concurrent = { ...next, notes: "別端末" };
+  expect(outcome(concurrent)).toBe("conflict");
+  expect(changedFields(old, concurrent)).toEqual(["サービス名", "メモ"]);
+  expect(outcome({ ...old, summary: { ...old.summary, local_today: "2027-01-02" } })).toBe(
+    "conflict",
+  );
 });

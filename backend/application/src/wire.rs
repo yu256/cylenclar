@@ -295,7 +295,28 @@ pub fn terms(v: &Value, purpose: Purpose, path: &str) -> Result<Terms> {
             parse::<NonZeroU32>(&c["every"], &format!("{path}.{section}.cadence.every"))?;
         }
     }
-    let input: TermsInput = parse(v, path)?;
+    build_terms(parse(v, path)?, purpose, path)
+}
+pub fn correct_terms(old: &Terms, changes: &serde_json::Map<String, Value>) -> Result<Terms> {
+    let mut input = TermsInput::from(old);
+    for (key, v) in changes {
+        let path = format!("command.changes.{key}");
+        match key.as_str() {
+            "title" | "notes" | "regular" | "settlement" => {}
+            "zone" => input.zone = parse(v, &path)?,
+            "start" => input.start = parse(v, &path)?,
+            "service_end" => input.service_end = parse(v, &path)?,
+            "trial" => input.trial = parse(v, &path)?,
+            "billing" => input.billing = parse(v, &path)?,
+            "renewal" => input.renewal = parse(v, &path)?,
+            "pricing" => input.pricing = parse(v, &path)?,
+            "deadline" => input.deadline = parse(v, &path)?,
+            _ => return Err(field(path, "unknown_field")),
+        }
+    }
+    build_terms(input, Purpose::Edit, "command.changes")
+}
+fn build_terms(input: TermsInput, purpose: Purpose, path: &str) -> Result<Terms> {
     let billing = input.billing.build(purpose, &format!("{path}.billing"))?;
     let renewal = input.renewal.build(&format!("{path}.renewal"))?;
     let plan = Plan::new(billing, input.pricing, renewal).map_err(|e| invalid(path, e.into()))?;

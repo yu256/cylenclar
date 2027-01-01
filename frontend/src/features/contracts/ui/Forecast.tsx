@@ -71,14 +71,22 @@ export function Forecast({
   s,
   detail,
   change,
+  preview = false,
 }: {
   s: Summary;
   detail?: Detail;
+  preview?: boolean;
   change?: (c: Charge) => void;
 }) {
   const c = s.next_charge;
   const related = c.kind === "scheduled" ? c.related_deadline : null;
-  const format = (at: string) => formatDualTimezoneLabel(at, s.zone, detectUserTimezone());
+  const format = (at: string) => {
+    const viewer = detectUserTimezone();
+    const exact = formatDualTimezoneLabel(at, s.zone, viewer);
+    if (!s.day_ends.includes(at)) return exact;
+    const last = utcToDateKeyInTimezone(new Date(Date.parse(at) - 1).toISOString(), s.zone);
+    return last + "まで" + (viewer === s.zone ? "" : "（" + exact + "）");
+  };
   const expired = (at: string) => Date.parse(at) <= Date.parse(s.as_of);
   const near =
     related &&
@@ -147,6 +155,11 @@ export function Forecast({
                   <span>
                     {row.on}　{money(row.price)}
                   </span>
+                  {preview && row.notice_due && (
+                    <span className="text-xs text-muted-foreground">
+                      通知がオンで未送信の場合、保存後すぐに届くことがあります。
+                    </span>
+                  )}
                   {row.replaces_on && change ? (
                     <Button
                       type="button"

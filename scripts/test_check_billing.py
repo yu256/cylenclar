@@ -76,6 +76,30 @@ class BillingMigration(unittest.TestCase):
         self.assertEqual(json.loads(schedule)["billing"]["following"]["first"], "2027-02-01")
         self.assertEqual(list(self.db.execute("PRAGMA foreign_key_check")), [])
 
+    def test_delivery_after_snapshot_blocks_cutover(self):
+        key = self.contract()
+        owner, = self.db.execute("SELECT owner_id FROM contracts").fetchone()
+        self.db.execute("""INSERT INTO contract_occurrences VALUES
+            ('occ',?,?,'billing','2027-02-01T00:00:00','Asia/Tokyo','active','pending',
+             NULL,NULL,NULL,1,'k','2027-01-01','2027-01-01')""", (owner, key))
+        self.db.execute("""INSERT INTO notification_targets VALUES
+            ('nt',?,'contract_occurrence','occ','contract_reminder','2027-01-30T00:00:00',
+            'Asia/Tokyo','2027-01-29T15:00:00Z','pending',NULL,NULL,0,'old',NULL,
+            '2027-01-01','2027-01-01')""", (owner,))
+        sql = prepare(self.db, "2027-01-31T00:00:00Z", "2027-02-10T00:00:00Z")
+        self.db.execute("UPDATE notification_targets SET status='sent'")
+        self.db.executescript((MIGRATIONS / "0002_pricing.sql").read_text() + sql)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.executescript((MIGRATIONS / "0003_forecast.sql").read_text())
+        self.assertEqual(self.db.execute("SELECT id FROM contract_occurrences").fetchone()[0], "occ")
+
+    def test_invalid_interval_identifies_which_rule(self):
+        key = self.contract()
+        for name in ("billing_rule", "renewal_rule"):
+            self.db.execute(f"UPDATE contract_terms SET {name}=json_set({name},'$.every',0)")
+            self.assertIn(name, self.results()[key]["issue"])
+            self.db.execute(f"UPDATE contract_terms SET {name}=json_set({name},'$.every',1)")
+
     def test_stale_import_fails_before_dropping_legacy_tables(self):
         self.contract()
         sql = prepare(self.db, "2027-02-27T00:00:00Z", "2027-04-30T15:00:00Z")

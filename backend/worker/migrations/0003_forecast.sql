@@ -7,10 +7,32 @@ CREATE TABLE IF NOT EXISTS forecast_import (
     cancellation TEXT, sent_keys TEXT NOT NULL, prices TEXT
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS forecast_notice_snapshot (
+    id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, source_id TEXT NOT NULL,
+    status TEXT NOT NULL, delivered INTEGER NOT NULL,
+    contract_id TEXT NOT NULL, kind TEXT NOT NULL, local_at TEXT NOT NULL, zone TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE forecast_guard (valid INTEGER NOT NULL CHECK (valid=1)) STRICT;
 INSERT INTO forecast_guard SELECT
     (SELECT count(*) FROM contracts)=(SELECT count(*) FROM forecast_import)
     AND (SELECT count(*) FROM contract_terms)=(SELECT count(*) FROM forecast_import)
+    AND (SELECT count(*) FROM notification_targets WHERE source_type='contract_occurrence')
+        =(SELECT count(*) FROM forecast_notice_snapshot)
+    AND NOT EXISTS (
+        SELECT 1 FROM notification_targets n
+        LEFT JOIN contract_occurrences o ON o.id=n.source_id AND o.owner_id=n.owner_id
+        LEFT JOIN forecast_notice_snapshot s ON s.id=n.id
+        WHERE n.source_type='contract_occurrence' AND (
+            s.id IS NULL OR s.owner_id IS NOT n.owner_id OR s.source_id IS NOT n.source_id
+            OR s.status IS NOT n.status OR s.contract_id IS NOT o.contract_id
+            OR s.kind IS NOT o.occurrence_kind OR s.local_at IS NOT o.occurs_local_at
+            OR s.zone IS NOT o.timezone_id OR s.delivered IS NOT EXISTS (
+                SELECT 1 FROM notification_dispatches d WHERE d.notification_target_id=n.id
+                AND d.owner_id=n.owner_id AND d.status='sent'
+            )
+        )
+    )
     AND NOT EXISTS (
        SELECT 1 FROM contracts c
        LEFT JOIN contract_terms t ON t.contract_id=c.id AND t.owner_id=c.owner_id
@@ -19,6 +41,7 @@ INSERT INTO forecast_guard SELECT
        OR f.updated_at IS NOT c.updated_at OR json(f.prices) IS NOT json(c.pricing_schedule)
     );
 DROP TABLE forecast_guard;
+DROP TABLE forecast_notice_snapshot;
 
 CREATE TABLE contract_terms_next (
   id TEXT PRIMARY KEY, contract_id TEXT NOT NULL UNIQUE REFERENCES contracts(id) ON DELETE CASCADE,

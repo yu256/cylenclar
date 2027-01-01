@@ -53,12 +53,13 @@ export function period(c?: Cadence): Period {
     month: String(c?.month ?? ""),
   };
 }
-export function draft(detail: Detail | null, date = ""): Draft {
+export function draft(detail: Detail | null, date = "", future = false): Draft {
   const t = detail?.terms,
     b = t?.billing,
     r = t?.renewal,
     d = t?.deadline,
     trial = t?.trial?.deadline;
+  const rates = future ? detail?.suggested_pricing : t?.pricing;
   const recurring = b?.kind === "recurring" ? b : null;
   return {
     title: detail?.title ?? "",
@@ -73,8 +74,8 @@ export function draft(detail: Detail | null, date = ""): Draft {
     cycle: period(recurring?.following.cadence),
     frequency: b?.kind ?? "recurring",
     changedCycle: !!recurring,
-    price: t?.pricing?.ongoing ?? { amount: "", currency: "JPY" },
-    limited: t?.pricing?.limited.map((p) => ({ ...p, cycles: String(p.cycles) })) ?? [],
+    price: rates?.ongoing ?? { amount: "", currency: "JPY" },
+    limited: rates?.limited.map((p) => ({ ...p, cycles: String(p.cycles) })) ?? [],
     renewal: r?.kind ?? "with_billing",
     renewOn: r?.kind === "independent" ? r.first : "",
     renewCycle: period(r?.kind === "independent" ? r.cadence : undefined),
@@ -120,6 +121,14 @@ export function asMoney(m: Money, field: string): Money {
     );
   return { ...m, amount: v.replaceAll(",", "") };
 }
+export function cycleForDate(cycle: Period, date: string): Period {
+  if (!date || (cycle.kind !== "months" && cycle.kind !== "years")) return cycle;
+  const [year, month, day] = date.split("-").map(Number);
+  const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const clamped = day === last && Number(cycle.day) > day;
+  return { ...cycle, day: cycle.day === "end" || clamped ? cycle.day : "", month: "" };
+}
+
 export function cadence(p: Period, date: string, prefix: string): Cadence {
   const result: Cadence = { kind: p.kind, every: integer(p.every, prefix + ".every") };
   if (p.kind === "months" || p.kind === "years")
@@ -158,11 +167,13 @@ function seconds(s: string) {
 }
 export function build(d: Draft, old: Detail | null, preview: boolean) {
   const omitted: string[] = [];
+  const errors: Record<string, string> = {};
   function optional<T>(name: string, fn: () => T): T | null {
     try {
       return fn();
     } catch (e) {
       if (!preview || !(e instanceof FieldError)) throw e;
+      errors[e.field] = e.message;
       omitted.push(name + "は計算に含めていません。" + e.message);
       return null;
     }
@@ -213,13 +224,17 @@ export function build(d: Draft, old: Detail | null, preview: boolean) {
   };
   const title = preview ? d.title : required(d.title, "title");
   if (!old)
-    return { command: { kind: "create", title, notes: d.notes || null, terms: t }, omitted };
+    return {
+      command: { kind: "create", title, notes: d.notes || null, terms: t },
+      omitted,
+      errors,
+    };
   const changes: Record<string, unknown> = {};
   if (title !== old.title) changes.title = title;
   if (d.notes !== (old.notes ?? "")) changes.notes = d.notes || null;
   for (const k of Object.keys(t) as (keyof Terms)[])
     if (!same(t[k], old.terms[k])) changes[k] = t[k];
-  return { command: { kind: "edit", changes }, omitted };
+  return { command: { kind: "edit", changes }, omitted, errors };
 }
 export function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -230,4 +245,52 @@ export function same(a: unknown, b: unknown): boolean {
       ([k, v]) => Object.hasOwn(b, k) && same(v, (b as Record<string, unknown>)[k]),
     )
   );
+}
+
+export function reconcile(
+  current: Detail,
+  old: Detail | null,
+  preview: Detail | null,
+  title: string,
+  notes: string,
+) {
+  if (
+    old &&
+    current.version === old.version &&
+    current.summary.local_today === old.summary.local_today
+  )
+    return "retry";
+  if (
+    preview &&
+    current.version === (old?.version ?? 0) + 1 &&
+    current.title === title.trim() &&
+    current.notes === (notes.trim() || null) &&
+    same(current.terms, preview.terms) &&
+    same(current.cancellation, preview.cancellation) &&
+    current.summary.state === preview.summary.state &&
+    current.summary.cancel_on === preview.summary.cancel_on &&
+    current.summary.paused_since === preview.summary.paused_since
+  )
+    return "saved";
+  return "conflict";
+}
+
+export function changedFields(old: Detail, current: Detail) {
+  const fields: [string, unknown, unknown][] = [
+    ["サービス名", old.title, current.title],
+    ["メモ", old.notes, current.notes],
+    ["料金", old.terms.pricing, current.terms.pricing],
+    ["請求日・周期", old.terms.billing, current.terms.billing],
+    ["更新", old.terms.renewal, current.terms.renewal],
+    ["無料期間", old.terms.trial, current.terms.trial],
+    ["解約期限", old.terms.deadline, current.terms.deadline],
+    ["解約予定", old.summary.cancel_on, current.summary.cancel_on],
+    ["解約・精算", old.cancellation, current.cancellation],
+    ["利用開始日", old.terms.start, current.terms.start],
+    ["最終利用日", old.terms.service_end, current.terms.service_end],
+    ["タイムゾーン", old.terms.zone, current.terms.zone],
+    ["休止", old.summary.paused_since, current.summary.paused_since],
+    ["基準日", old.summary.local_today, current.summary.local_today],
+  ];
+  return fields.filter(([, before, after]) => !same(before, after)).map(([name]) => name);
 }

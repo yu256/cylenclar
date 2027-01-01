@@ -325,6 +325,54 @@ impl ContractRecord {
             .and_then(|c| c.last_service_day)
             .or(self.terms.service_end)
     }
+    // Paused cycles do not consume a discount. A retained charge today has
+    // already consumed its cycle because the pause begins tomorrow.
+    pub fn suggested_pricing(&self, today: LocalDate) -> Result<Option<PricingSchedule>, Invalid> {
+        let from = match self.state.mode() {
+            Mode::Paused { since } => since,
+            Mode::Active => today,
+        };
+        let plan = &self.terms.plan;
+        Ok(plan.remaining_pricing(plan.cycle_from(from)?)?)
+    }
+
+    pub fn restored_renewal(&self, today: LocalDate) -> Result<Option<LocalDate>, Invalid> {
+        if !matches!(
+            self.state,
+            State::Cancelled {
+                previous: Mode::Active,
+                ..
+            }
+        ) || self.service_end().is_some_and(|end| end < today)
+        {
+            return Ok(None);
+        }
+        Ok(self
+            .terms
+            .plan
+            .forecast(self.terms.service_end, Mode::Active, None)?
+            .next_renewal(today)?)
+    }
+
+    pub fn before_settlement(
+        &self,
+        plan: &Plan,
+        day: LocalDate,
+        today: LocalDate,
+    ) -> Result<RegularEnd, Invalid> {
+        let first = self.state.cancellation().map_or(today, |c| c.recorded_on);
+        let index = plan.cycle_from(day)?;
+        if day < first || plan.charge(index)?.map(|c| c.on) != Some(day) {
+            return Err(Error::InvalidFinalCharge.into());
+        }
+        if index == plan.cycle_from(first)? {
+            return Ok(RegularEnd::None);
+        }
+        Ok(RegularEnd::Through(
+            plan.charge(index - 1)?.ok_or(Error::InvalidFinalCharge)?.on,
+        ))
+    }
+
     pub fn change(&self, change: Change, now: UtcDateTime) -> Result<Self, Invalid> {
         use State::*;
         let today = self.terms.local_date(now);
@@ -397,24 +445,30 @@ impl ContractRecord {
             ) => {
                 let keep = since > today
                     && matches!(self.forecast()?.next_charge(today)?,NextCharge::Scheduled(c) if c.on==today);
-                let consumed = plan.cycle_from(if keep { today } else { since })?;
-                let prices = match pricing {
-                    Some(p) => Some(p),
-                    None => plan
-                        .pricing()
-                        .map(|p| p.remaining_after(consumed))
-                        .transpose()
-                        .map_err(|_| Invalid::Field("pricing", "invalid_cycles"))?,
-                };
+                // Confirmed prices start at resumption. The existing schedule still includes a retained charge today.
+                let mut prices = pricing;
                 let billing = match billing {
                     Billing::Recurring {
                         origin: ChargeOrigin::KnownCharge(on),
                         following,
                     } if on >= today => {
                         if keep {
-                            let retained = plan.charge(consumed)?.ok_or(Invalid::Transition)?;
-                            if prices.as_ref().map(|p| p.price_at_cycle(0)) != retained.price {
-                                return Err(Error::RetainedPriceChanged.into());
+                            let retained = plan
+                                .charge(plan.cycle_from(today)?)?
+                                .ok_or(Invalid::Transition)?;
+                            if on <= today {
+                                return Err(Invalid::Field("billing", "invalid_resume"));
+                            }
+                            if let Some(p) = &mut prices {
+                                let price = retained.price.ok_or(Error::RetainedPriceChanged)?;
+                                p.limited.insert(
+                                    0,
+                                    crate::LimitedPrice {
+                                        price,
+                                        cycles: crate::BillingCycleCount::new(1)
+                                            .map_err(|_| Error::Date)?,
+                                    },
+                                );
                             }
                             let origin = if retained.source == Source::First {
                                 ChargeOrigin::First(today)
@@ -434,6 +488,11 @@ impl ContractRecord {
                     }
                     Billing::Once(on) if !keep && on >= today => billing,
                     _ => return Err(Invalid::Field("billing", "invalid_resume")),
+                };
+                let prices = match prices {
+                    Some(prices) => Some(prices),
+                    None if keep => plan.remaining_pricing(plan.cycle_from(today)?)?,
+                    None => self.suggested_pricing(today)?,
                 };
                 candidate.terms.plan =
                     Plan::new(billing, prices, renewal.unwrap_or(plan.renewal()))?;

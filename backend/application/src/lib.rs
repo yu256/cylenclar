@@ -3,6 +3,7 @@ mod dto;
 mod error;
 mod labels;
 mod ports;
+mod schedule;
 mod support;
 
 pub mod action_states;

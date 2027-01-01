@@ -52,6 +52,7 @@ export type Charge = {
   price: Money | null;
   related_deadline?: { basis: "trial" | "renewal"; at: string } | null;
   replaces_on?: string;
+  notice_due?: boolean;
 };
 export type Summary = {
   id: string;
@@ -70,6 +71,7 @@ export type Summary = {
     | { kind: "paused" | "unspecified" | "none" };
   next_renewal: string | null;
   next_price_change: Charge | null;
+  day_ends: string[];
   next_deadline: string | null;
   renewal_deadline: string | null;
   remaining: { count: number; subtotals: Money[]; unpriced: number; regular_unknown: boolean };
@@ -87,6 +89,8 @@ export type Detail = {
   reference_charges: Charge[];
   cancellation: Cancellation | null;
   recurring_notice_enabled: boolean;
+  suggested_pricing: Pricing | null;
+  restored_renewal: string | null;
   removed_settlement?: Cancellation["settlement"];
 };
 export type Collection<T> = { items: T[]; issues: { id: string | null; code: string }[] };

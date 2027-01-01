@@ -1,5 +1,5 @@
 use crate::{
-    calendar::{self, midnight, shift, Time},
+    schedule::{self, midnight, shift, Time},
     ApplicationError as App, Clock, ContractRecordReader, ContractRow, DispatchReport,
     NotificationDispatchWriter, NotificationJob, NotificationMessage, PushSender,
     PushSubscriptionReader, RepositoryError,
@@ -70,7 +70,7 @@ pub fn plan_notice(
     day: LocalDate,
 ) -> Result<(UtcDateTime, Option<UtcDateTime>), Invalid> {
     let zone = r.terms().zone;
-    let limit = calendar::occurrences(r, day, tomorrow(day)?, zone)?
+    let limit = schedule::deadlines(r, midnight(day, zone)?, midnight(tomorrow(day)?, zone)?)?
         .into_iter()
         .filter_map(|o| match o.time {
             Time::Instant { utc_at, .. } => Some(utc_at),
@@ -102,7 +102,12 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
         .as_utc()
         .checked_add_signed(Duration::hours(48))
         .ok_or(Error::Date)?;
-    let rows = calendar::occurrences(r, today, shift(today, 8)?, zone)?;
+    let rows = schedule::occurrences(
+        r,
+        today,
+        shift(t.local_date(UtcDateTime::new(horizon)), 4)?,
+        zone,
+    )?;
     let mut notices = Vec::new();
     let at = |day: LocalDate, hours: i64| -> Result<UtcDateTime, Invalid> {
         let time = day
@@ -337,6 +342,7 @@ pub async fn dispatch<
                     body: n.body.clone(),
                     action_data: None,
                 };
+                let no_subscriptions = subs.is_empty();
                 for sub in subs {
                     let current = clock.now();
                     if current >= n.expires
@@ -369,10 +375,12 @@ pub async fn dispatch<
                 status = if report.sent > 0 {
                     NotificationStatus::Sent
                 } else if report.failed > 0 {
-                    available = epoch + 60;
+                    available = clock.now().as_utc().timestamp() + 60;
                     NotificationStatus::RetryWaiting
-                } else {
+                } else if no_subscriptions {
                     NotificationStatus::Failed
+                } else {
+                    NotificationStatus::Pending
                 };
             }
         }

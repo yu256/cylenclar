@@ -43,6 +43,7 @@ where
                     error: None,
                 });
             }
+            Err(error @ ApplicationError::Repository(_)) => return Err(error),
             Err(error) => {
                 results.push(BatchActionStateResult {
                     source_type: SourceType::OrdinaryEvent,

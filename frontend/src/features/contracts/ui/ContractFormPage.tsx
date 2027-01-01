@@ -1,29 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLoaderData, useNavigate, useSearchParams } from "react-router";
-import {
-  getContract,
-  money,
-  occurrences,
-  formatOccurrenceKindLabel,
-  type Charge,
-  type Detail,
-  type Money,
-  type Regular,
-} from "../api/contracts-api";
+import { getContract, money, occurrences, type Charge, type Detail } from "../api/contracts-api";
 import {
   asMoney,
   build,
-  cadence,
   draft,
   FieldError,
-  period,
-  pricing,
   plusDays,
   required,
+  reconcile,
+  changedFields,
   same,
   type Draft,
 } from "../model/contract-form";
-import { Choice, Cycle, Field, Price, TermsFields, Discounts } from "./Fields";
+import {
+  buildOccurrenceDisplayGroups,
+  formatOccurrenceDisplayGroupLabel,
+} from "../model/occurrence-display";
+import { actions, type Action, useRemaining, useSchedule } from "./contract-actions";
+import { FieldErrors, Field, TermsFields } from "./Fields";
 import { Forecast, nextText, useRefresh } from "./Forecast";
 import { ApiError, requestJson } from "@/shared/lib/http";
 import { Button } from "@/shared/ui/button";
@@ -33,21 +28,6 @@ import type { CalendarItem } from "@/features/calendar";
 import { detectUserTimezone } from "@/shared/lib/timezone";
 import { formatDualTimezoneLabel } from "@/shared/lib/datetime";
 
-const actions = {
-  create: "契約を登録",
-  edit: "登録内容を訂正",
-  plan: "解約予定を設定",
-  clear_plan: "解約予定を取り消す",
-  pause: "休止を記録",
-  resume: "利用を再開",
-  undo_pause: "休止の記録を取り消す",
-  cancel: "解約を記録",
-  correct_remaining: "残りの請求を変更",
-  clear_cancellation: "解約記録を取り消す",
-  change_schedule: "今後の請求を変更",
-  delete: "契約を削除",
-};
-type Action = keyof typeof actions;
 function explain(e: unknown) {
   if (e instanceof FieldError) return e.message;
   if (e instanceof ApiError) {
@@ -96,24 +76,41 @@ function History({ detail }: { detail: Detail }) {
   }
   return (
     <div className="space-y-3">
-      {rows.map((row) => (
-        <div
-          className="flex flex-wrap justify-between gap-2 border-b pb-2 text-sm"
-          key={row.calendar_item_id}
-        >
-          <span>
-            {row.time.kind === "date"
-              ? row.time.date
-              : formatDualTimezoneLabel(row.time.utc_at, row.time.zone, detectUserTimezone())}
-          </span>
-          <span>
-            {row.source === "settlement"
-              ? "最終精算"
-              : row.occurrence_kind && formatOccurrenceKindLabel(row.occurrence_kind)}{" "}
-            {row.source && money(row.price ?? null)}
-          </span>
-        </div>
-      ))}
+      {buildOccurrenceDisplayGroups(rows, {
+        getId: (r) => r.calendar_item_id,
+        getContractId: (r) => r.contract_id,
+        getOccurrenceKind: (r) => r.occurrence_kind,
+        getOccursAtKey: (r) => (r.time.kind === "date" ? r.time.date : r.time.utc_at),
+      }).map((group) => {
+        const row = group.items[0];
+        const deadline = group.items.find((r) => r.renewal_deadline)?.renewal_deadline;
+        return (
+          <div
+            className="flex flex-wrap justify-between gap-2 border-b pb-2 text-sm"
+            key={row.calendar_item_id}
+          >
+            <span>
+              {row.time.kind === "date"
+                ? row.time.date
+                : formatDualTimezoneLabel(row.time.utc_at, row.time.zone, detectUserTimezone())}
+            </span>
+            <span>
+              {row.source === "settlement"
+                ? "最終精算"
+                : row.source === "once"
+                  ? "単発請求"
+                  : formatOccurrenceDisplayGroupLabel(group, (r) => r.occurrence_kind)}{" "}
+              {row.source && money(row.price ?? null)}
+              {deadline && (
+                <span>
+                  　更新の解約期限{" "}
+                  {formatDualTimezoneLabel(deadline, row.timezone_id, detectUserTimezone())}
+                </span>
+              )}
+            </span>
+          </div>
+        );
+      })}
       {error && <p>{error}</p>}
       <Button variant="outline" disabled={busy} onClick={() => void load()}>
         {from}からの予定をさらに表示
@@ -143,6 +140,8 @@ function ContractScreen({ record, date }: { record: Detail | null; date: string 
   if (editing)
     return (
       <Editor
+        key={editing + selected?.on}
+        change={(c) => begin("change_schedule", c)}
         old={base}
         action={editing}
         date={date}
@@ -195,10 +194,7 @@ function ContractScreen({ record, date }: { record: Detail | null; date: string 
               <>
                 {button("correct_remaining")}
                 {button("clear_cancellation")}
-                {!s.paused_since &&
-                  (!s.service_end || s.service_end >= s.local_today) &&
-                  record.terms.renewal.kind !== "none" &&
-                  button("clear_cancellation", "自動更新の再開を記録")}
+                {record.restored_renewal && button("clear_cancellation", "自動更新の再開を記録")}
               </>
             ) : (
               <>
@@ -260,12 +256,14 @@ function ContractScreen({ record, date }: { record: Detail | null; date: string 
 }
 
 function Editor({
+  change,
   old,
   action,
   date,
   selected,
   close,
 }: {
+  change: (c: Charge) => void;
   old: Detail | null;
   action: Action;
   date: string;
@@ -274,42 +272,19 @@ function Editor({
 }) {
   const navigate = useNavigate();
   const [id] = useState(() => old?.id ?? crypto.randomUUID());
-  const [d, setD] = useState(() => draft(old, date));
+  const future = action === "change_schedule" || action === "resume";
+  const [d, setD] = useState(() => draft(old, date, future));
   const patch = (v: Partial<Draft>) => setD((prev) => ({ ...prev, ...v }));
   const [keep, setKeep] = useState(!!d.on);
   const [confirmedTrial, setConfirmedTrial] = useState(false);
-  const [on, setOn] = useState(
-    selected?.on ??
-      (action === "plan" ? old?.summary.cancel_on : null) ??
-      old?.summary.local_today ??
-      "",
-  );
-  const [cycle, setCycle] = useState(() =>
-    period(
-      old?.terms.billing.kind === "recurring" ? old.terms.billing.following.cadence : undefined,
-    ),
-  );
-  const [override, setOverride] = useState(false);
+  const [on, setOn] = useState(old?.summary.cancel_on ?? old?.summary.local_today ?? "");
+  const schedule = useSchedule(old, action, selected, d, patch);
   const [keepToday, setKeepToday] = useState(true);
   const [remove, setRemove] = useState(false);
-  const [last, setLast] = useState(
-    old?.cancellation?.last_service_day ?? old?.terms.service_end ?? "",
-  );
-  const [regular, setRegular] = useState<Regular["kind"]>(
-    old?.cancellation?.regular.kind ?? "unknown",
-  );
-  const [through, setThrough] = useState(
-    old?.cancellation?.regular.kind === "through"
-      ? old.cancellation.regular.on
-      : (old?.summary.local_today ?? ""),
-  );
-  const [settle, setSettle] = useState(!!old?.cancellation?.settlement);
-  const [settleOn, setSettleOn] = useState(old?.cancellation?.settlement?.on ?? "");
-  const [amount, setAmount] = useState<Money>(
-    old?.cancellation?.settlement?.amount ?? { amount: "", currency: d.price.currency },
-  );
+  const remaining = useRemaining(old, action);
   const [preview, setPreview] = useState<Detail | null>(null);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [server, setServer] = useState("");
   const [latest, setLatest] = useState<Detail>();
   const [busy, setBusy] = useState(false);
@@ -319,22 +294,6 @@ function Editor({
   const due = old?.summary.next_charge.kind === "scheduled" && old.summary.next_charge.on === today;
   const trialOverlap =
     !!old?.terms.trial && d.trial && d.last > old.terms.trial.last_day && d.first && d.on <= d.last;
-  const [editRemaining, setEditRemaining] = useState(false);
-  const settlementForm = action === "cancel" || action === "correct_remaining" || editRemaining;
-  function remainingFields() {
-    return {
-      regular:
-        regular === "through"
-          ? { kind: regular, on: required(through, "through") }
-          : { kind: regular },
-      settlement: settle
-        ? {
-            on: required(settleOn, "settleOn"),
-            amount: amount.amount ? asMoney(amount, "amount") : null,
-          }
-        : null,
-    };
-  }
   const edit = action === "create" || action === "edit";
   function payload(previewing: boolean) {
     const base = { id, expected_version: old?.version };
@@ -346,55 +305,33 @@ function Editor({
         old,
         previewing,
       );
-      if (editRemaining && result.command.changes)
-        Object.assign(result.command.changes, remainingFields());
-      return { body: { ...base, command: result.command }, warnings: result.omitted };
+      if (remaining.editing && result.command.changes)
+        Object.assign(result.command.changes, remaining.command());
+      return {
+        body: { ...base, command: result.command },
+        warnings: result.omitted,
+        errors: result.errors,
+      };
     }
     const cmd: Record<string, unknown> = { kind: action, local_today: today };
     if (action === "plan") cmd.on = required(on, "on");
     if (action === "pause" && due) cmd.keep_today = keepToday;
-    if (action === "change_schedule") {
-      cmd.replaces_on = selected?.on;
-      cmd.new_on = required(on, "on");
-      cmd.cadence = cadence(cycle, on, "cycle");
-    }
-    if (action === "resume") {
-      cmd.billing =
-        d.frequency === "recurring"
-          ? {
-              kind: "recurring",
-              origin: { kind: "known_charge", on: required(on, "on") },
-              following: { cadence: cadence(cycle, on, "cycle") },
-            }
-          : d.frequency === "once"
-            ? { kind: "once", on: required(on, "on") }
-            : { kind: "unspecified" };
-      if (d.renewal === "independent")
-        cmd.renewal = {
-          kind: "independent",
-          first: required(d.renewOn, "renewOn"),
-          cadence: cadence(d.renewCycle, d.renewOn, "renewCycle"),
-        };
-    }
-    if (override) {
-      const confirmed = pricing(d);
-      if (!confirmed) throw new FieldError("price", "確認した通常料金を入力してください。");
-      cmd.confirmed_pricing = confirmed;
-    }
-    if (settlementForm) {
-      cmd.last_service_day = last || null;
-      Object.assign(cmd, remainingFields());
-    }
+    if (future) Object.assign(cmd, schedule.command());
+    if (action === "cancel" || action === "correct_remaining")
+      Object.assign(cmd, remaining.command());
     if (action === "clear_cancellation") cmd.remove_settlement = remove;
-    return { body: { ...base, command: cmd }, warnings: [] };
+    return { body: { ...base, command: cmd }, warnings: [], errors: {} };
   }
+  const validation: Record<string, string> = {};
   let key = "",
     warning = "";
   try {
     const result = payload(true);
     if (action !== "delete") key = JSON.stringify(result.body);
+    Object.assign(validation, result.errors);
     warning = result.warnings.join(" ");
   } catch (e) {
+    if (e instanceof FieldError) validation[e.field] = e.message;
     warning = explain(e);
   }
   useEffect(() => {
@@ -426,8 +363,7 @@ function Editor({
     if (field instanceof HTMLElement) {
       const folder = field.closest("details");
       if (folder) folder.open = true;
-      field.setAttribute("aria-invalid", "true");
-      field.setAttribute("aria-describedby", "contract-error");
+
       field.focus();
       field.scrollIntoView({ block: "center" });
     }
@@ -440,7 +376,10 @@ function Editor({
       body = payload(false).body;
     } catch (e) {
       setError(explain(e));
-      if (e instanceof FieldError) focus(e.field);
+      if (e instanceof FieldError) {
+        setFieldErrors({ [e.field]: e.message });
+        focus(e.field);
+      }
       return;
     }
     setBusy(true);
@@ -465,43 +404,49 @@ function Editor({
         setError(explain(e));
         const path = e.issues[0]?.path ?? "";
         const limited = /limited\[(\d+)\]/.exec(path);
-        focus(
-          limited
-            ? (path.endsWith("cycles") ? "cycles" : "price") + limited[1]
-            : path.includes("renewal.cadence")
-              ? "renewCycle.every"
-              : path.includes("settlement.amount")
-                ? "amount"
-                : path.endsWith("amount")
-                  ? "price"
-                  : path.includes("every")
-                    ? "cycle.every"
-                    : path.includes("settlement")
-                      ? "settleOn"
-                      : "on",
-        );
+        const field = limited
+          ? (path.endsWith("cycles") ? "cycles" : "price") + limited[1]
+          : path.includes("renewal.cadence")
+            ? "renewCycle.every"
+            : path.includes("settlement.amount")
+              ? "amount"
+              : path.endsWith("amount")
+                ? "price"
+                : path.includes("every")
+                  ? "cycle.every"
+                  : path.includes("settlement")
+                    ? "settleOn"
+                    : path.includes("trial.deadline")
+                      ? "trialAt"
+                      : path.includes("deadline")
+                        ? "at"
+                        : path.includes("regular")
+                          ? "through"
+                          : "on";
+        setFieldErrors({ [field]: explain(e) });
+        focus(field);
       } else {
         setError("保存結果を確認しています。");
         try {
           const current = await getContract(id);
-          if (
-            action !== "delete" &&
-            preview &&
-            current.version === (old?.version ?? 0) + 1 &&
-            current.title === d.title.trim() &&
-            current.notes === (d.notes.trim() || null) &&
-            same(current.terms, preview.terms) &&
-            same(current.cancellation, preview.cancellation) &&
-            current.summary.state === preview.summary.state &&
-            current.summary.cancel_on === preview.summary.cancel_on &&
-            current.summary.paused_since === preview.summary.paused_since
-          ) {
+          const result = reconcile(
+            current,
+            old,
+            action === "delete" ? null : preview,
+            d.title,
+            d.notes,
+          );
+          if (result === "retry" && !(e instanceof ApiError && e.status === 409)) {
+            setError("変更は保存されていません。入力内容を確認してもう一度保存してください。");
+            return;
+          }
+          if (result === "saved") {
             await navigate(path, { replace: true });
             close();
             return;
           }
           setLatest(current);
-          setError(explain(e));
+          setError("最新の登録内容と入力内容を比較してください。");
         } catch (readError) {
           if (readError instanceof ApiError && readError.status === 404) {
             if (action === "delete") await navigate("/contracts");
@@ -522,7 +467,7 @@ function Editor({
     }
   }
   const forecast = preview ? (
-    <Forecast s={preview.summary} detail={preview} />
+    <Forecast s={preview.summary} detail={preview} preview />
   ) : (
     <p>
       {edit && d.on
@@ -533,243 +478,163 @@ function Editor({
     </p>
   );
   return (
-    <form
-      ref={form}
-      onInput={(e) => {
-        if (e.target instanceof HTMLElement) {
-          e.target.removeAttribute("aria-invalid");
-          e.target.removeAttribute("aria-describedby");
-        }
-        setError("");
-      }}
-      noValidate
-      className="mx-auto grid max-w-5xl items-start gap-5 pb-28 lg:grid-cols-[1.15fr_1fr] lg:pb-0"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void save();
-      }}
-    >
-      <Card className="app-panel gap-5 p-5 text-sm sm:p-6">
-        <h1 className="text-xl font-semibold">{actions[action]}</h1>
-        {old && !edit && (
-          <p>
-            {old.title}　{nextText(old.summary)}
-          </p>
-        )}
-        {edit && (
-          <TermsFields
-            d={d}
-            patch={(v) => {
-              if (v.last !== undefined || v.on !== undefined) setConfirmedTrial(false);
-              patch(v);
-            }}
-            existing={!!old}
-            keep={keep}
-            setKeep={setKeep}
-          />
-        )}
-        {trialOverlap && (
-          <label>
-            <input
-              type="checkbox"
-              checked={confirmedTrial}
-              onChange={(e) => setConfirmedTrial(e.target.checked)}
-            />{" "}
-            無料期間中の初回請求日を{d.on}のままにする
-          </label>
-        )}
-        {action === "pause" && due && (
-          <label>
-            <input
-              type="checkbox"
-              checked={keepToday}
-              onChange={(e) => setKeepToday(e.target.checked)}
-            />{" "}
-            本日の請求を残す
-          </label>
-        )}
-        {action === "undo_pause" && <p>休止していなかった場合の日程と料金に戻します。</p>}
-        {action === "clear_cancellation" && old?.cancellation?.settlement && (
-          <label>
-            <input type="checkbox" checked={remove} onChange={(e) => setRemove(e.target.checked)} />{" "}
-            {old.cancellation.settlement.on}の精算 {money(old.cancellation.settlement.amount)}{" "}
-            も削除する
-          </label>
-        )}
-        {action === "plan" && (
-          <Field type="date" name="on" label="手続き予定日" value={on} set={setOn} />
-        )}
-        {(action === "change_schedule" || action === "resume") && (
-          <>
-            {selected && (
-              <p>{selected.on}の請求から変更します。それより前の請求日は変更しません。</p>
-            )}
-            {d.frequency !== "unspecified" && (
-              <Field name="on" label="新しい請求日" type="date" value={on} set={setOn} />
-            )}
-            {d.frequency === "recurring" && <Cycle prefix="cycle" value={cycle} set={setCycle} />}
-            <label>
-              <input
-                type="checkbox"
-                checked={override}
-                onChange={(e) => {
-                  setOverride(e.target.checked);
-                  if (e.target.checked && !override) patch({ limited: [] });
-                }}
-              />{" "}
-              残りの割引回数と料金を自分で指定する
-            </label>
-            {override && (
-              <>
-                <p>残す請求を含め、次の請求から適用する料金を指定してください。</p>
-                <Price
-                  name="price"
-                  label="通常料金"
-                  value={d.price}
-                  set={(price) => patch({ price })}
-                />
-                <Discounts d={d} patch={patch} />
-              </>
-            )}
-            {action === "resume" && d.renewal === "independent" && (
-              <Field
-                name="renewOn"
-                label="更新日"
-                type="date"
-                value={d.renewOn}
-                set={(renewOn) => patch({ renewOn })}
-              />
-            )}
-          </>
-        )}
-        {action === "edit" && old?.cancellation && (
-          <label>
-            <input
-              type="checkbox"
-              checked={editRemaining}
-              onChange={(e) => setEditRemaining(e.target.checked)}
-            />{" "}
-            残る請求と最終精算も一緒に訂正する
-          </label>
-        )}
-        {settlementForm && (
-          <>
-            {!editRemaining && (
-              <Field
-                name="last"
-                type="date"
-                value={last}
-                set={setLast}
-                label="最終利用日（不明なら空欄）"
-              />
-            )}
-            <Choice
-              label="残る通常請求"
-              value={regular}
-              set={setRegular}
-              options={{
-                unknown: "未確認",
-                none: "なし",
-                until_service_end: "最終利用日当日まで",
-                through: "最後の請求日を指定",
+    <FieldErrors.Provider value={{ ...validation, ...fieldErrors }}>
+      <form
+        ref={form}
+        onInput={() => {
+          setFieldErrors({});
+          setError("");
+        }}
+        noValidate
+        className="mx-auto grid max-w-5xl items-start gap-5 pb-28 lg:grid-cols-[1.15fr_1fr] lg:pb-0"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save();
+        }}
+      >
+        <Card className="app-panel gap-5 p-5 text-sm sm:p-6">
+          <h1 className="text-xl font-semibold">{actions[action]}</h1>
+          {old && !edit && (
+            <p>
+              {old.title}　{nextText(old.summary)}
+            </p>
+          )}
+          {action === "edit" && old && old.charges.some((c) => c.replaces_on) && (
+            <div className="space-y-2 rounded-xl bg-secondary p-3">
+              <h2>今後の請求を変更</h2>
+              <p>割引の残り回数を引き継ぎます。変更を始める請求を選んでください。</p>
+              {old.charges
+                .filter((c) => c.replaces_on)
+                .map((c) => (
+                  <Button
+                    type="button"
+                    key={c.on}
+                    variant="outline"
+                    disabled={!same(d, draft(old, date))}
+                    onClick={() => change(c)}
+                  >
+                    {c.on}　{money(c.price)}から
+                  </Button>
+                ))}
+              {!same(d, draft(old, date)) && (
+                <p>訂正を保存するか、変更を破棄してから選択してください。</p>
+              )}
+              <p>以下は登録時の条件の訂正です。基準日や料金を直すと割引も最初から計算します。</p>
+            </div>
+          )}
+          {edit && (
+            <TermsFields
+              d={d}
+              patch={(v) => {
+                if (v.last !== undefined || v.on !== undefined) setConfirmedTrial(false);
+                patch(v);
               }}
+              existing={!!old}
+              keep={keep}
+              setKeep={setKeep}
             />
-            {regular === "through" && (
-              <Field
-                name="through"
-                label="最後の請求日（当日を含む）"
-                type="date"
-                value={through}
-                set={setThrough}
-              />
-            )}
+          )}
+          {trialOverlap && (
             <label>
               <input
                 type="checkbox"
-                checked={settle}
-                onChange={(e) => setSettle(e.target.checked)}
+                checked={confirmedTrial}
+                onChange={(e) => setConfirmedTrial(e.target.checked)}
               />{" "}
-              最終精算を追加する
+              無料期間中の初回請求日を{d.on}のままにする
             </label>
-            {settle && (
-              <>
-                <Field
-                  name="settleOn"
-                  label="精算日"
-                  type="date"
-                  value={settleOn}
-                  set={setSettleOn}
-                />
-                <Price
-                  label="精算額（未定なら空欄）"
-                  value={amount}
-                  set={setAmount}
-                  name="amount"
-                />
-                <p>
-                  通常請求と同じ日の精算なら、その前の請求までを残します。独立して続く分割払いは別の契約で登録してください。
-                </p>
-              </>
-            )}
-          </>
-        )}
-        {action === "delete" && <p>この契約と今後のお知らせを削除します。元に戻せません。</p>}
-        {error && (
-          <p id="contract-error" role="alert" className="text-destructive">
-            {error}
-          </p>
-        )}
-        {latest && (
-          <div className="rounded-xl border p-3">
-            <h2>最新の登録内容（版{latest.version}）</h2>
-            <Forecast s={latest.summary} />
-            <Link className="underline" to={"/contracts/" + id} reloadDocument>
-              最新の契約を開く
-            </Link>
+          )}
+          {action === "pause" && due && (
+            <label>
+              <input
+                type="checkbox"
+                checked={keepToday}
+                onChange={(e) => setKeepToday(e.target.checked)}
+              />{" "}
+              本日の請求を残す
+            </label>
+          )}
+          {action === "undo_pause" && <p>休止していなかった場合の日程と料金に戻します。</p>}
+          {action === "clear_cancellation" && old?.cancellation?.settlement && (
+            <label>
+              <input
+                type="checkbox"
+                checked={remove}
+                onChange={(e) => setRemove(e.target.checked)}
+              />{" "}
+              {old.cancellation.settlement.on}の精算 {money(old.cancellation.settlement.amount)}{" "}
+              も削除する
+            </label>
+          )}
+          {action === "plan" && (
+            <Field type="date" name="on" label="手続き予定日" value={on} set={setOn} />
+          )}
+          {future && schedule.fields}
+          {remaining.fields}
+          {action === "delete" && <p>この契約と今後のお知らせを削除します。元に戻せません。</p>}
+          {error && (
+            <p id="contract-error" role="alert" className="text-destructive">
+              {error}
+            </p>
+          )}
+          {latest && (
+            <div className="rounded-xl border p-3">
+              <h2>最新の登録内容（版{latest.version}）</h2>
+              {old && <p>変更された項目　{changedFields(old, latest).join("、") || "版のみ"}</p>}
+              <p>
+                {latest.title}　{latest.notes}
+              </p>
+              <Forecast s={latest.summary} detail={latest} />
+              <Link className="underline" to={"/contracts/" + id} reloadDocument>
+                最新の契約を開く
+              </Link>
+            </div>
+          )}
+          {old ? (
+            <Button type="button" variant="ghost" onClick={close}>
+              変更を破棄して戻る
+            </Button>
+          ) : (
+            <Link to="/contracts">一覧に戻る</Link>
+          )}
+        </Card>
+        <aside className="space-y-4 lg:sticky lg:top-6">
+          {action !== "delete" && (
+            <Card className="app-panel gap-4 p-5">
+              <h2 className="font-semibold">保存後の予定</h2>
+              {old && (
+                <p className="text-sm text-muted-foreground">変更前　{nextText(old.summary)}</p>
+              )}
+              {(warning || server) && (
+                <p className="text-sm text-destructive">{warning || server}</p>
+              )}
+              <div aria-live="polite">{forecast}</div>
+            </Card>
+          )}
+          <div className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-between gap-2 border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-lg lg:static lg:justify-end lg:rounded-2xl lg:border lg:shadow-none">
+            <span className="truncate text-xs lg:hidden">
+              {error || warning || server || (preview ? nextText(preview.summary) : "")}
+            </span>
+            <Button
+              type="submit"
+              disabled={
+                busy ||
+                !!latest ||
+                (action === "clear_cancellation" && !!old?.cancellation?.settlement && !remove)
+              }
+              variant={action === "delete" ? "destructive" : "default"}
+            >
+              {busy
+                ? "確認中…"
+                : action === "delete"
+                  ? "削除する"
+                  : edit && (d.frequency === "unspecified" || (!d.on && d.frequency !== "once"))
+                    ? "請求日未設定で保存"
+                    : "保存する"}
+            </Button>
           </div>
-        )}
-        {old ? (
-          <Button type="button" variant="ghost" onClick={close}>
-            変更を破棄して戻る
-          </Button>
-        ) : (
-          <Link to="/contracts">一覧に戻る</Link>
-        )}
-      </Card>
-      <aside className="space-y-4 lg:sticky lg:top-6">
-        {action !== "delete" && (
-          <Card className="app-panel gap-4 p-5">
-            <h2 className="font-semibold">保存後の予定</h2>
-            {old && (
-              <p className="text-sm text-muted-foreground">変更前　{nextText(old.summary)}</p>
-            )}
-            {(warning || server) && <p className="text-sm text-destructive">{warning || server}</p>}
-            <div aria-live="polite">{forecast}</div>
-          </Card>
-        )}
-        <div className="fixed inset-x-0 bottom-0 z-40 flex items-center justify-between gap-2 border-t bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-lg lg:static lg:justify-end lg:rounded-2xl lg:border lg:shadow-none">
-          <span className="truncate text-xs lg:hidden">
-            {error || warning || server || (preview ? nextText(preview.summary) : "")}
-          </span>
-          <Button
-            type="submit"
-            disabled={
-              busy ||
-              !!latest ||
-              (action === "clear_cancellation" && !!old?.cancellation?.settlement && !remove)
-            }
-            variant={action === "delete" ? "destructive" : "default"}
-          >
-            {busy
-              ? "確認中…"
-              : action === "delete"
-                ? "削除する"
-                : edit && (d.frequency === "unspecified" || (!d.on && d.frequency !== "once"))
-                  ? "請求日未設定で保存"
-                  : "保存する"}
-          </Button>
-        </div>
-      </aside>
-    </form>
+        </aside>
+      </form>
+    </FieldErrors.Provider>
   );
 }

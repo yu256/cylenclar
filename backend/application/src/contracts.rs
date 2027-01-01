@@ -10,19 +10,73 @@ fn title(v: &Value, path: &str) -> Result<Title, App> {
 fn notes(v: &Value) -> Result<Option<SanitizedText>, App> {
     Ok(parse::<Option<String>>(v, "command.notes")?.and_then(|s| SanitizedText::parse(Trimmed(s))))
 }
-fn remaining(c: &Value) -> Result<(RegularEnd, Option<Settlement>), App> {
-    let settlement = c
-        .get("settlement")
-        .ok_or_else(|| field("command.settlement", "missing"))?;
+fn remaining(
+    old: &ContractRecord,
+    plan: &Plan,
+    regular_input: &Value,
+    settlement: &Value,
+    today: LocalDate,
+) -> Result<(RegularEnd, Option<Settlement>), App> {
     if !settlement.is_null() && settlement.get("amount").is_none() {
         return Err(field("command.settlement.amount", "missing"));
     }
-    Ok((
-        regular(&c["regular"])?,
-        parse(settlement, "command.settlement")?,
-    ))
+    let settlement: Option<Settlement> = parse(settlement, "command.settlement")?;
+    let end = if regular_input["kind"] == "replace_on_settlement" {
+        let day = settlement
+            .ok_or_else(|| field("command.settlement", "missing"))?
+            .on;
+        old.before_settlement(plan, day, today)
+            .map_err(|e| invalid("command", e))?
+    } else {
+        regular(regular_input)?
+    };
+    Ok((end, settlement))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Command {
+    Create {
+        title: Option<String>,
+        notes: Option<String>,
+        terms: Value,
+    },
+    Edit {
+        changes: serde_json::Map<String, Value>,
+    },
+    Plan {
+        on: LocalDate,
+    },
+    ClearPlan,
+    Pause {
+        keep_today: Option<bool>,
+    },
+    UndoPause,
+    Resume {
+        billing: BillingInput,
+        confirmed_pricing: Option<PricingSchedule>,
+        renewal: Option<RenewalInput>,
+    },
+    ChangeSchedule {
+        replaces_on: LocalDate,
+        new_on: LocalDate,
+        cadence: Period,
+        confirmed_pricing: Option<PricingSchedule>,
+    },
+    Cancel {
+        regular: Value,
+        settlement: Value,
+        last_service_day: Option<LocalDate>,
+    },
+    CorrectRemaining {
+        regular: Value,
+        settlement: Value,
+        last_service_day: Option<LocalDate>,
+    },
+    ClearCancellation {
+        remove_settlement: Option<bool>,
+    },
+}
 pub fn candidate(
     owner: UserId,
     id: ContractId,
@@ -31,100 +85,124 @@ pub fn candidate(
     now: UtcDateTime,
     preview: bool,
 ) -> Result<ContractRecord, App> {
-    let c = &request["command"];
-    let kind = c["kind"]
-        .as_str()
-        .ok_or_else(|| field("command.kind", "missing"))?;
-    let Some(old) = existing else {
-        if kind != "create" {
+    let mut raw = request["command"].clone();
+    let today = raw.as_object_mut().and_then(|c| c.remove("local_today"));
+    if let Some(old) = existing {
+        if old.owner() != owner || old.id() != id {
+            return Err(App::not_found("contract"));
+        }
+        if parse::<u32>(&request["expected_version"], "expected_version")? != old.version() {
             return Err(App::Conflict);
         }
-        let t = terms(&c["terms"], Purpose::New, "command.terms")?;
-        let name = if preview && c["title"].as_str().is_none_or(|s| s.trim().is_empty()) {
-            json!("プレビュー")
-        } else {
-            c["title"].clone()
+    }
+    let cmd: Command = parse(&raw, "command")?;
+    let Some(old) = existing else {
+        let Command::Create {
+            title: name,
+            notes: memo,
+            terms: input,
+        } = cmd
+        else {
+            return Err(App::Conflict);
+        };
+        let t = terms(&input, Purpose::New, "command.terms")?;
+        let name = match name {
+            Some(n) if !n.trim().is_empty() => n,
+            _ if preview => "プレビュー".into(),
+            _ => return Err(field("command.title", "required")),
         };
         return ContractRecord::create(
             id,
             owner,
-            title(&name, "command.title")?,
-            notes(&c["notes"])?,
+            Title::parse(Trimmed(name), EntityKind::Contract)
+                .map_err(|_| field("command.title", "required"))?,
+            memo.and_then(|s| SanitizedText::parse(Trimmed(s))),
             t,
             now,
         )
         .map_err(|e| invalid("command.terms", e));
     };
-    if old.owner() != owner || old.id() != id {
-        return Err(App::not_found("contract"));
-    }
-    if parse::<u32>(&request["expected_version"], "expected_version")? != old.version() {
-        return Err(App::Conflict);
-    }
+    let local = old.terms().local_date(now);
     if matches!(
-        kind,
-        "pause" | "undo_pause" | "resume" | "cancel" | "clear_cancellation" | "change_schedule"
-    ) && parse::<LocalDate>(&c["local_today"], "command.local_today")?
-        != old.terms().local_date(now)
+        cmd,
+        Command::Pause { .. }
+            | Command::UndoPause
+            | Command::Resume { .. }
+            | Command::Cancel { .. }
+            | Command::ClearCancellation { .. }
+            | Command::ChangeSchedule { .. }
+    ) && parse::<LocalDate>(&today.unwrap_or_default(), "command.local_today")? != local
     {
         return Err(App::Conflict);
     }
-    let change = match kind {
-        "edit" => {
-            let changes = c["changes"]
-                .as_object()
-                .ok_or_else(|| field("command.changes", "required"))?;
-            let mut data = json!(TermsInput::from(old.terms()));
-            let mut name = old.title().clone();
-            let mut memo = old.notes().cloned();
-            for (key, value) in changes {
-                match key.as_str() {
-                    "title" => name = title(value, "command.changes.title")?,
-                    "notes" => memo = notes(value)?,
-                    "regular" | "settlement" => {}
-                    _ if data.get(key).is_some() => data[key] = value.clone(),
-                    _ => return Err(field(format!("command.changes.{key}"), "unknown_field")),
-                }
-            }
-            let remaining = if changes.contains_key("regular") || changes.contains_key("settlement")
-            {
-                Some(remaining(&c["changes"])?)
-            } else {
-                None
+    let prefix = if matches!(cmd, Command::Edit { .. }) {
+        "command.changes"
+    } else {
+        "command"
+    };
+    let cancel = matches!(cmd, Command::Cancel { .. });
+    let change = match cmd {
+        Command::Create { .. } => return Err(App::Conflict),
+        Command::Edit { changes } => {
+            let terms = correct_terms(old.terms(), &changes)?;
+            let name = changes
+                .get("title")
+                .map(|v| title(v, "command.changes.title"))
+                .transpose()?
+                .unwrap_or_else(|| old.title().clone());
+            let memo = changes
+                .get("notes")
+                .map(notes)
+                .transpose()?
+                .unwrap_or_else(|| old.notes().cloned());
+            let rest = match (changes.get("regular"), changes.get("settlement")) {
+                (None, None) => None,
+                (Some(r), Some(s)) => Some(remaining(old, &terms.plan, r, s, local)?),
+                _ => return Err(field("command.changes.settlement", "missing")),
             };
             Change::Edit {
                 title: name,
                 notes: memo,
-                terms: terms(&data, Purpose::Edit, "command.changes")?,
-                remaining,
+                terms,
+                remaining: rest,
             }
         }
-        "plan" => Change::Plan(Some(parse(&c["on"], "command.on")?)),
-        "clear_plan" => Change::Plan(None),
-        "pause" => Change::Pause {
-            keep_today: parse(&c["keep_today"], "command.keep_today")?,
+        Command::Plan { on } => Change::Plan(Some(on)),
+        Command::ClearPlan => Change::Plan(None),
+        Command::Pause { keep_today } => Change::Pause { keep_today },
+        Command::UndoPause => Change::UndoPause,
+        Command::Resume {
+            billing,
+            confirmed_pricing,
+            renewal,
+        } => Change::Resume {
+            billing: billing.build(Purpose::New, "command.billing")?,
+            pricing: confirmed_pricing,
+            renewal: renewal.map(|r| r.build("command.renewal")).transpose()?,
         },
-        "undo_pause" => Change::UndoPause,
-        "resume" => Change::Resume {
-            billing: parse::<BillingInput>(&c["billing"], "command.billing")?
-                .build(Purpose::New, "command.billing")?,
-            pricing: parse(&c["confirmed_pricing"], "command.confirmed_pricing")?,
-            renewal: parse::<Option<RenewalInput>>(&c["renewal"], "command.renewal")?
-                .map(|v| v.build("command.renewal"))
-                .transpose()?,
+        Command::ChangeSchedule {
+            replaces_on,
+            new_on,
+            cadence,
+            confirmed_pricing,
+        } => Change::Schedule {
+            replaces_on,
+            new: cadence.schedule(new_on, "command.cadence")?,
+            pricing: confirmed_pricing,
         },
-        "change_schedule" => {
-            let p: Period = parse(&c["cadence"], "command.cadence")?;
-            Change::Schedule {
-                replaces_on: parse(&c["replaces_on"], "command.replaces_on")?,
-                new: p.schedule(parse(&c["new_on"], "command.new_on")?, "command.cadence")?,
-                pricing: parse(&c["confirmed_pricing"], "command.confirmed_pricing")?,
-            }
+        Command::Cancel {
+            last_service_day: last,
+            regular,
+            settlement,
         }
-        "cancel" | "correct_remaining" => {
-            let last = parse(&c["last_service_day"], "command.last_service_day")?;
-            let (regular, settlement) = remaining(c)?;
-            if kind == "cancel" {
+        | Command::CorrectRemaining {
+            last_service_day: last,
+            regular,
+            settlement,
+        } => {
+            let (regular, settlement) =
+                remaining(old, &old.terms().plan, &regular, &settlement, local)?;
+            if cancel {
                 Change::Cancel {
                     last,
                     regular,
@@ -138,23 +216,11 @@ pub fn candidate(
                 }
             }
         }
-        "clear_cancellation" => Change::Clear {
-            remove_settlement: preview
-                || parse::<Option<bool>>(&c["remove_settlement"], "command.remove_settlement")?
-                    .unwrap_or(false),
+        Command::ClearCancellation { remove_settlement } => Change::Clear {
+            remove_settlement: preview || remove_settlement.unwrap_or(false),
         },
-        _ => return Err(field("command.kind", "invalid_command")),
     };
-    old.change(change, now).map_err(|e| {
-        invalid(
-            if kind == "edit" {
-                "command.changes"
-            } else {
-                "command"
-            },
-            e,
-        )
-    })
+    old.change(change, now).map_err(|e| invalid(prefix, e))
 }
 
 pub fn related(record: &ContractRecord, charge: Charge) -> Result<Value, Invalid> {
@@ -195,14 +261,28 @@ pub fn summary(record: &ContractRecord, now: UtcDateTime) -> Result<Value, Inval
     };
     let renewal = f.next_renewal(today)?;
     let mut deadlines = Vec::new();
+    let mut day_ends = Vec::new();
     let mut renewal_limit = None;
     if state.cancellation().is_none() {
         deadlines.extend(t.absolute()?);
-        deadlines.extend(t.trial_deadline()?);
+        if let Some(at) = t.trial_deadline()? {
+            deadlines.push(at);
+            if matches!(
+                t.trial.and_then(|trial| trial.deadline),
+                Some(TrialDeadline::BeforeEnd { hours: 0 })
+            ) {
+                day_ends.push(at);
+            }
+        }
         if let Some(rule) = t.renewal_deadline() {
-            deadlines.extend(f.next_deadline(rule, t.zone, now)?.map(|d| d.at));
+            let upcoming = f.next_deadline(rule, t.zone, now)?.map(|d| d.at);
+            deadlines.extend(upcoming);
             if let Some(day) = renewal {
                 renewal_limit = rule.related(day, t.zone)?.map(|d| d.at);
+            }
+            if rule.boundary == Boundary::EndOfDay {
+                day_ends.extend(upcoming);
+                day_ends.extend(renewal_limit);
             }
         }
     }
@@ -219,7 +299,7 @@ pub fn summary(record: &ContractRecord, now: UtcDateTime) -> Result<Value, Inval
         Mode::Paused { since } => Some(since),
     };
     Ok(
-        json!({"id":record.id(),"title":record.title(),"notes":record.notes(),"plan_notice":state.planned().map(|day|crate::notices::plan_notice(record,day).map(|p|p.0)).transpose()?,"state":mode,"version":record.version(),"as_of":now,"local_today":today,"zone":t.zone,"next_charge":next,"next_price_change":f.next_price_change(today)?,"next_renewal":renewal,"renewal_deadline":renewal_limit,"next_deadline":deadlines.into_iter().filter(|at|*at>now).min(),"service_end":record.service_end(),"cancel_on":state.planned(),"paused_since":paused,"remaining":f.remaining(today)?}),
+        json!({"day_ends":day_ends,"id":record.id(),"title":record.title(),"notes":record.notes(),"plan_notice":state.planned().map(|day|crate::notices::plan_notice(record,day).map(|p|p.0)).transpose()?,"state":mode,"version":record.version(),"as_of":now,"local_today":today,"zone":t.zone,"next_charge":next,"next_price_change":f.next_price_change(today)?,"next_renewal":renewal,"renewal_deadline":renewal_limit,"next_deadline":deadlines.into_iter().filter(|at|*at>now).min(),"service_end":record.service_end(),"cancel_on":state.planned(),"paused_since":paused,"remaining":f.remaining(today)?}),
     )
 }
 
@@ -248,7 +328,7 @@ pub fn detail(record: &ContractRecord, now: UtcDateTime) -> Result<Value, Invali
     }
     let removed = record.state().cancellation().map(cancellation);
     Ok(
-        json!({"id":record.id(),"version":record.version(),"title":record.title(),"notes":record.notes(),"terms":TermsInput::from(t),"summary":summary(record,now)?,"charges":rows,"reference_charges":charges.provisional.into_iter().take(3).collect::<Vec<_>>(),"cancellation":removed,"recurring_notice_enabled":record.recurring_notice_enabled()}),
+        json!({"suggested_pricing":record.suggested_pricing(from)?,"restored_renewal":record.restored_renewal(from)?,"id":record.id(),"version":record.version(),"title":record.title(),"notes":record.notes(),"terms":TermsInput::from(t),"summary":summary(record,now)?,"charges":rows,"reference_charges":charges.provisional.into_iter().take(3).collect::<Vec<_>>(),"cancellation":removed,"recurring_notice_enabled":record.recurring_notice_enabled()}),
     )
 }
 
@@ -288,6 +368,14 @@ pub async fn execute<
     let next = candidate(owner, id, previous.as_ref(), &body, now, preview)?;
     let mut result = detail(&next, now).map_err(|e| invalid("command", e))?;
     let notices = crate::notices::candidates(&next, now).map_err(|e| invalid("command", e))?;
+    for row in result["charges"].as_array_mut().ok_or(App::Corrupt)? {
+        if notices
+            .iter()
+            .any(|n| n.start <= now && row["source"] == n.kind && row["on"] == n.on.to_string())
+        {
+            row["notice_due"] = json!(true);
+        }
+    }
     if preview {
         if body["command"]["kind"] == "clear_cancellation" {
             result["removed_settlement"] = json!(previous

@@ -10,15 +10,18 @@ import { Input } from "@/shared/ui/input";
 export function ContractListPage() {
   const { items, issues } = useLoaderData<Collection<Summary>>();
   const [query, setQuery] = useState("");
+  const [unconfirmed, setUnconfirmed] = useState(false);
   useRefresh(items);
-  const filtered = items.filter((s) =>
-    normalizeSearchText(
-      [
-        s.title,
-        s.notes ?? "",
-        { active: "利用中", paused: "休止中", cancelled: "解約済み" }[s.state],
-      ].join(" "),
-    ).includes(normalizeSearchText(query)),
+  const filtered = items.filter(
+    (s) =>
+      (!unconfirmed || s.next_charge.kind === "unconfirmed") &&
+      normalizeSearchText(
+        [
+          s.title,
+          s.notes ?? "",
+          { active: "利用中", paused: "休止中", cancelled: "解約済み" }[s.state],
+        ].join(" "),
+      ).includes(normalizeSearchText(query)),
   );
   return (
     <div className="space-y-5">
@@ -40,6 +43,14 @@ export function ContractListPage() {
           placeholder="サービス名やメモで検索"
           onChange={(e) => setQuery(e.target.value)}
         />
+        <label className="text-sm">
+          <input
+            type="checkbox"
+            checked={unconfirmed}
+            onChange={(e) => setUnconfirmed(e.target.checked)}
+          />{" "}
+          請求未確認のみ
+        </label>
       </Card>
       {issues.length > 0 && (
         <p role="alert">契約を{issues.length}件読み込めません。表示額は読み込めた分です。</p>
@@ -55,7 +66,9 @@ export function ContractListPage() {
         ))}
       </div>
       {filtered.length === 0 && !issues.length && (
-        <p>{query ? "一致する契約はありません。" : "サービス名だけでも登録できます。"}</p>
+        <p>
+          {query || unconfirmed ? "一致する契約はありません。" : "サービス名だけでも登録できます。"}
+        </p>
       )}
     </div>
   );

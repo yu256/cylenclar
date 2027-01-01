@@ -39,6 +39,14 @@ def converted_price(old, migrated):
     return price
 
 
+NOTICE_ROWS = """SELECT n.id,n.owner_id,n.source_id,n.status,
+                EXISTS(SELECT 1 FROM notification_dispatches d WHERE d.notification_target_id=n.id
+                       AND d.owner_id=n.owner_id AND d.status='sent') AS delivered,
+                o.contract_id,o.occurrence_kind,o.occurs_local_at,o.timezone_id
+            FROM notification_targets n JOIN contract_occurrences o ON o.id=n.source_id
+            WHERE n.source_type='contract_occurrence'"""
+
+
 def sent_keys(db, row, candidate):
     keys = {}
     now = datetime.fromisoformat(candidate["detail"]["summary"]["as_of"].replace("Z", "+00:00"))
@@ -46,12 +54,7 @@ def sent_keys(db, row, candidate):
               if datetime.fromisoformat(n["start"].replace("Z", "+00:00")) <= now}
     uncertain = {}
     linked = candidate["detail"]["terms"]["renewal"]["kind"] == "with_billing"
-    for n in db.execute("""SELECT n.id,n.status,o.occurrence_kind,o.occurs_local_at,o.timezone_id,
-                EXISTS(SELECT 1 FROM notification_dispatches d WHERE d.notification_target_id=n.id
-                       AND d.owner_id=n.owner_id AND d.status='sent') AS delivered
-            FROM notification_targets n JOIN contract_occurrences o ON o.id=n.source_id
-            WHERE n.source_type='contract_occurrence' AND o.contract_id=?
-            ORDER BY n.id""", (row["contract"],)):
+    for n in db.execute(NOTICE_ROWS + " AND o.contract_id=? ORDER BY n.id", (row["contract"],)):
         kind = n["occurrence_kind"]
         subject = n["occurs_local_at"][:10]
         if kind == "cancellation_deadline":
@@ -144,13 +147,18 @@ def prepare(db, start, end):
         raise ValueError(json.dumps(problems, ensure_ascii=False))
     header = (MIGRATIONS / "0003_forecast.sql").read_text().split("CREATE TABLE forecast_guard")[0]
     statements = [header]
-    for values in staging:
+    def insert(table, values):
         quoted = []
         for value in values:
             if isinstance(value, dict):
                 value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
             quoted.append(db.execute("SELECT quote(?)", (value,)).fetchone()[0])
-        statements.append("INSERT INTO forecast_import VALUES (" + ",".join(quoted) + ");")
+        statements.append(f"INSERT INTO {table} VALUES (" + ",".join(quoted) + ");")
+
+    for values in staging:
+        insert("forecast_import", values)
+    for notice in db.execute(NOTICE_ROWS):
+        insert("forecast_notice_snapshot", notice)
     return "\n".join(statements)
 
 
@@ -158,6 +166,8 @@ if __name__ == "__main__":
     path, start, end, *options = sys.argv[1:]
     issues = 0
     with sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True) as db:
+        # Keep the sent keys and migration guard on the same SQLite snapshot.
+        db.execute("BEGIN")
         if options == ["--prepare"]:
             print(prepare(db, start, end))
         elif options:

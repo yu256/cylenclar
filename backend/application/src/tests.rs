@@ -28,6 +28,9 @@ impl Clock for FixedClock {
     reason = "Single-threaded test doubles record writes through shared port references"
 )]
 struct MemoryRepository {
+    notice: RefCell<Option<Lease>>,
+    allowed: RefCell<std::collections::VecDeque<bool>>,
+    notice_status: RefCell<Option<NotificationStatus>>,
     events: RefCell<HashMap<EventId, OrdinaryEvent>>,
     contracts: RefCell<HashMap<ContractId, ContractRecord>>,
     preferences: RefCell<HashMap<UserId, NotificationPreferences>>,
@@ -2017,7 +2020,7 @@ impl NoticeStore for MemoryRepository {
         _: NotificationTargetId,
         _: UtcDateTime,
     ) -> Result<Option<Lease>, RepositoryError> {
-        Ok(None)
+        Ok(self.notice.borrow_mut().take())
     }
     async fn enabled(
         &self,
@@ -2026,16 +2029,21 @@ impl NoticeStore for MemoryRepository {
         _: &Notice,
         _: i64,
     ) -> Result<bool, RepositoryError> {
-        panic!("unexpected claim")
+        Ok(self
+            .allowed
+            .borrow_mut()
+            .pop_front()
+            .expect("unexpected check"))
     }
     async fn finish(
         &self,
         _: &Lease,
-        _: NotificationStatus,
+        status: NotificationStatus,
         _: i64,
         _: UtcDateTime,
     ) -> Result<(), RepositoryError> {
-        panic!("unexpected finish")
+        self.notice_status.replace(Some(status));
+        Ok(())
     }
 }
 
@@ -2236,4 +2244,119 @@ fn crossing_midnight_invalidates_an_instruction_to_move_todays_charge() {
         contracts::candidate(owner, id, Some(&old), &request, midnight, false),
         Err(ApplicationError::Conflict)
     );
+}
+
+#[test]
+fn resuming_with_today_kept_consumes_the_discount_once() {
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-02-28T03:00:00Z").now();
+    let initial = contracts::candidate(owner, id, None, &monthly(id), now, false).unwrap();
+    let paused=contracts::candidate(owner,id,Some(&initial),&json!({"expected_version":1,"command":{"kind":"pause","local_today":"2027-02-28","keep_today":true}}),now,false).unwrap();
+    let suggestion = contracts::detail(&paused, now).unwrap()["suggested_pricing"].clone();
+    assert_eq!(suggestion["limited"][0]["cycles"], 1);
+    for prices in [serde_json::Value::Null, suggestion] {
+        let resumed=contracts::candidate(owner,id,Some(&paused),&json!({"expected_version":2,"command":{"kind":"resume","local_today":"2027-02-28","billing":{"kind":"recurring","origin":{"kind":"known_charge","on":"2027-03-30"},"following":{"cadence":{"kind":"months","day":30,"every":1}}},"confirmed_pricing":prices}}),now,false).unwrap();
+        let detail = contracts::detail(&resumed, now).unwrap();
+        let charges = detail["charges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| json!([c["on"], c["price"]["amount"]]))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            json!(charges),
+            json!([
+                ["2027-02-28", "500"],
+                ["2027-03-30", "500"],
+                ["2027-04-30", "980"]
+            ])
+        );
+    }
+}
+
+#[test]
+fn settlement_replaces_only_the_selected_ordinary_charge() {
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-02-28T03:00:00Z").now();
+    let initial = contracts::candidate(owner, id, None, &monthly(id), now, false).unwrap();
+    let cancelled=contracts::candidate(owner,id,Some(&initial),&json!({"expected_version":1,"command":{"kind":"cancel","local_today":"2027-02-28","regular":{"kind":"replace_on_settlement"},"settlement":{"on":"2027-03-30","amount":{"currency":"JPY","amount":"1500"}}}}),now,false).unwrap();
+    let detail = contracts::detail(&cancelled, now).unwrap();
+    let rows = detail["charges"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["on"], "2027-02-28");
+    assert_eq!(rows[1]["on"], "2027-03-30");
+    assert_eq!(rows[1]["price"]["amount"], "1500");
+}
+
+#[tokio::test]
+async fn disabled_before_first_send_keeps_notice_available_for_reenable() {
+    let repo = MemoryRepository::default();
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let clock = fixed_clock("2027-02-28T03:00:00Z");
+    let now = clock.now();
+    let initial = contracts::candidate(owner, id, None, &monthly(id), now, false).unwrap();
+    let n = notices::candidates(&initial, now).unwrap().remove(0);
+    repo.contracts.borrow_mut().insert(id, initial);
+    notifications::add_push_subscription(
+        &repo,
+        &clock,
+        owner,
+        PushSubscriptionInput {
+            endpoint: "https://example.com".to_owned(),
+            p256dh: "key".to_owned(),
+            auth: "auth".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    let target = NotificationTargetId::new();
+    for (generation, enabled, status, sent) in [
+        (1, false, NotificationStatus::Pending, 0),
+        (2, true, NotificationStatus::Sent, 1),
+    ] {
+        repo.notice.replace(Some(Lease {
+            id: target,
+            owner,
+            contract: id,
+            key: n.key.clone(),
+            generation,
+            available: n.start.as_utc().timestamp(),
+        }));
+        repo.allowed.borrow_mut().extend([true, enabled]);
+        let report = notices::dispatch(&repo, &clock, target, &SuccessfulSender)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.sent, sent);
+        assert_eq!(repo.dispatches.borrow().len(), sent);
+        assert_eq!(repo.notice_status.take(), Some(status));
+    }
+}
+
+#[test]
+fn clearing_cancellation_only_offers_renewal_when_a_future_cycle_exists() {
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-02-20T03:00:00Z").now();
+    for (end, expected) in [
+        ("2027-02-27", json!(null)),
+        ("2027-02-28", json!("2027-02-28")),
+    ] {
+        let mut create = monthly(id);
+        create["command"]["terms"]["service_end"] = json!(end);
+        let initial = contracts::candidate(owner, id, None, &create, now, false).unwrap();
+        let cancelled=contracts::candidate(owner,id,Some(&initial),&json!({"expected_version":1,"command":{"kind":"cancel","local_today":"2027-02-20","regular":{"kind":"none"},"settlement":null}}),now,false).unwrap();
+        let restored=contracts::candidate(owner,id,Some(&cancelled),&json!({"expected_version":2,"command":{"kind":"clear_cancellation","local_today":"2027-02-20"}}),now,false).unwrap();
+        assert_eq!(
+            contracts::detail(&cancelled, now).unwrap()["restored_renewal"],
+            expected
+        );
+        assert_eq!(
+            contracts::summary(&restored, now).unwrap()["next_renewal"],
+            expected
+        );
+    }
 }

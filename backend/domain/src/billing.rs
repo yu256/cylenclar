@@ -279,6 +279,17 @@ impl Plan {
         }))
     }
 
+    pub(crate) fn remaining_pricing(
+        &self,
+        consumed: u32,
+    ) -> Result<Option<PricingSchedule>, Error> {
+        Ok(self
+            .pricing
+            .as_ref()
+            .map(|p| p.remaining_after(consumed))
+            .transpose()?)
+    }
+
     pub fn change_schedule(
         &self,
         today: LocalDate,
@@ -313,11 +324,7 @@ impl Plan {
                 return Err(Error::RetainedPriceChanged)
             }
             Some(pricing) => Some(pricing),
-            None => self
-                .pricing
-                .as_ref()
-                .map(|p| p.remaining_after(m))
-                .transpose()?,
+            None => self.remaining_pricing(m)?,
         };
         Self::new(
             Billing::Recurring { origin, following },

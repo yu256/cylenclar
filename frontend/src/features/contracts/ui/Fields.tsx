@@ -1,3 +1,4 @@
+import { createContext, useContext } from "react";
 import type { Money } from "../api/contracts-api";
 import { plusDays, type Draft, type Period } from "../model/contract-form";
 import { Input } from "@/shared/ui/input";
@@ -5,6 +6,7 @@ import { Button } from "@/shared/ui/button";
 import { CurrencyCombobox } from "@/shared/ui/currency-combobox";
 import { listTimezones } from "@/shared/lib/timezone";
 const zones = listTimezones();
+export const FieldErrors = createContext<Record<string, string>>({});
 export function Field({
   label,
   name,
@@ -18,16 +20,24 @@ export function Field({
   set: (value: string) => void;
   type?: string;
 }) {
+  const error = useContext(FieldErrors)[name];
   return (
     <label className="grid min-w-0 gap-1.5 text-sm">
       {label}
       <Input
+        aria-invalid={!!error}
+        aria-describedby={error ? "error-" + name : undefined}
         className="min-w-0 scroll-m-32"
         name={name}
         type={type}
         value={value}
         onChange={(e) => set(e.target.value)}
       />
+      {error && (
+        <span className="text-destructive" id={"error-" + name}>
+          {error}
+        </span>
+      )}
     </label>
   );
 }
@@ -197,7 +207,15 @@ export function TermsFields({
       {d.frequency !== "unspecified" && (
         <Field
           name="on"
-          label={d.frequency === "once" ? "請求日" : d.first ? "初回請求日" : "次回請求日"}
+          label={
+            d.frequency === "once"
+              ? "請求日"
+              : d.first
+                ? "初回請求日"
+                : existing && d.changedCycle
+                  ? "登録時の請求基準日"
+                  : "次回請求日"
+          }
           type="date"
           value={d.on}
           set={(on) => {
