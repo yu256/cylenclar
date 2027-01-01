@@ -309,6 +309,14 @@ impl Amount {
         }
     }
 
+    pub(crate) fn checked_mul(self, count: u32) -> Option<Self> {
+        self.0.checked_mul(count.into()).map(Self)
+    }
+
+    pub(crate) fn checked_add(self, other: Self) -> Option<Self> {
+        self.0.checked_add(other.0).map(Self)
+    }
+
     pub fn value(&self) -> Decimal {
         self.0
     }

@@ -231,7 +231,16 @@ impl<'de> Deserialize<'de> for TimezoneId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u8")]
 pub struct Month(u8);
+
+impl TryFrom<u8> for Month {
+    type Error = DomainError;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
 
 impl Month {
     pub fn new(value: u8) -> Result<Self, DomainError> {
@@ -294,6 +303,10 @@ impl<'de> Deserialize<'de> for RecurrenceRule {
 }
 
 impl RecurrenceRule {
+    pub fn every(&self) -> NonZeroU32 {
+        self.every
+    }
+
     pub fn anchor_at(&self) -> LocalDate {
         self.anchor_at
     }

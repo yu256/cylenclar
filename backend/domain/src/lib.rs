@@ -1,3 +1,4 @@
+pub mod billing;
 mod contract;
 mod error;
 mod event;
