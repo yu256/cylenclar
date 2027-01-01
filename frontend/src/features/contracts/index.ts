@@ -20,9 +20,6 @@ export {
   type RecurrenceUnit,
   updateOccurrenceActionState,
 } from "./api/contracts-api";
-export { ContractFormPage } from "./ui/ContractFormPage";
-export { ContractListPage } from "./ui/ContractListPage";
-export { ContractOccurrencePage } from "./ui/ContractOccurrencePage";
 export {
   buildOccurrenceDisplayGroups,
   formatOccurrenceDisplayGroupActionState,

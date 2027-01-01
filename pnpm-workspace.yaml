@@ -1,0 +1,15 @@
+packages:
+  - frontend
+  - backend/worker
+
+catalog:
+  wrangler: 4.177.0
+
+minimumReleaseAge: 10080
+minimumReleaseAgeStrict: true
+minimumReleaseAgeIgnoreMissingTime: false
+allowBuilds:
+  "crate:worker-build": true
+  esbuild: false
+  sharp: false
+  workerd: false

@@ -16,7 +16,7 @@ describe("getHoliday", () => {
   });
 
   test("returns US holiday for America/New_York", () => {
-    expect(getHoliday("2026-01-01", "America/New_York")).toBe("New Year's Day");
+    expect(getHoliday("2026-01-01", "America/New_York")).toBe("New Year’s Day");
   });
 
   test("returns US holiday for America/Los_Angeles", () => {
@@ -44,6 +44,12 @@ describe("getHoliday", () => {
 
   test("returns FR holiday for Europe/Paris", () => {
     expect(getHoliday("2026-07-14", "Europe/Paris")).toBe("Fête Nationale de la France");
+  });
+
+  test("includes the middle and last days of a multi-day holiday in local time", () => {
+    expect(getHoliday("2026-02-17", "Asia/Seoul")).toBe("설날");
+    expect(getHoliday("2026-02-18", "Asia/Seoul")).toBe("설날");
+    expect(getHoliday("2026-02-19", "Asia/Seoul")).toBeNull();
   });
 
   test("returns KR holiday for Asia/Seoul", () => {

@@ -1,0 +1,14 @@
+{
+  "name": "cylenclar-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "worker-build --dev -- --locked && cf dev",
+    "build": "worker-build --release -- --locked && cf build"
+  },
+  "devDependencies": {
+    "cf": "1.4.0",
+    "wrangler": "catalog:",
+    "worker-build": "crate:worker-build@0.9.0"
+  }
+}

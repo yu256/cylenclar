@@ -19,114 +19,77 @@ Cloudflare の無料枠だけで運用でき、データは自分の D1 デー�
 - **PWA 対応** — モバイルにインストールしてネイティブアプリのように使える
 - **日本の祝日表示**
 
-## Quick Start
+## ローカルで起動する
 
-> [!NOTE]
-> 前提: [mise](https://mise.jdx.dev) がインストール済みであること。
+Node.js 26、pnpm 12、[rustup](https://rustup.rs/) を用意します。初回は pnpm が Cargo で `worker-build` をコンパイルします。Linux ではビルドツール、pkg-config、OpenSSL の開発用パッケージも必要です。
 
-```bash
-# 1. リポジトリをクローン
-git clone https://github.com/yu256/Cylenclar.git && cd Cylenclar
-
-# 2. ツールチェーンをインストール
-mise install
-
-# 3. wrangler.toml を用意
-cp backend/worker/wrangler.toml.example backend/worker/wrangler.toml
-# database_id を自分の D1 データベース ID に書き換える
-
-# 4. フロントエンドの依存をインストール
-cd frontend && pnpm install && cd ..
-
-# 5. ローカル D1 にスキーマを適用
-mise run migrate-local
-
-# 6. 開発サーバーを起動
-mise run dev-backend   # 別ターミナルで
-mise run dev-frontend
-```
-
-Vite が `/api/*` を Worker の dev server (`http://127.0.0.1:8787`) に自動プロキシします。
-
-## Setup
-
-本番環境へのデプロイ手順です。
-
-### Cloudflare リソースの作成
+リポジトリのルートで次を実行します。以下の UUID はローカル専用です。
 
 ```bash
-wrangler d1 create cylenclar-db
-wrangler queues create cylenclar-notifications
+pnpm install --frozen-lockfile
+export CYLENCLAR_D1_ID=00000000-0000-4000-8000-000000000001
+export CYLENCLAR_DEV_USER_ID=00000000-0000-4000-8000-000000000002
+pnpm --dir backend/worker exec cf d1 migrations apply "$CYLENCLAR_D1_ID" --local
+pnpm dev
 ```
 
-`wrangler d1 create` が出力する `database_id` を `backend/worker/wrangler.toml` に設定してください。
+Worker のビルドが終わったら http://localhost:5173 を開きます。Rust の変更を反映するには `pnpm dev` を再起動してください。
 
-### VAPID キー（Web Push）
+- Vite は `/api` 宛ての通信を `http://127.0.0.1:8787` に転送します。開発用の利用者 ID を付けるのは、転送先を `VITE_API_PROXY_TARGET` で変更していない場合だけです。
+- ローカル D1 は `backend/worker/.cloudflare/state` に保存されます。Wrangler の `.wrangler` にあるデータは自動で移行されません。**ローカルでマイグレーションを実行するときは必ず `--local` を指定してください。**
 
-```bash
-npx web-push generate-vapid-keys
-```
+## 開発と検証
 
-```bash
-cd backend/worker
-wrangler secret put VAPID_PRIVATE_KEY_PEM
-wrangler secret put VAPID_SUBJECT   # mailto: URI またはアプリの URL
-```
-
-### 認証（Cloudflare Access）
-
-[Zero Trust ダッシュボード](https://one.dash.cloudflare.com) で Self-hosted アプリケーションを追加し、Pages のドメインを保護します。
-
-Pages Functions に以下の環境変数を設定してください:
-
-| 変数 | 値 |
+| コマンド | 内容 |
 |---|---|
-| `CLOUDFLARE_ACCESS_DOMAIN` | `https://<team>.cloudflareaccess.com` |
-| `CLOUDFLARE_ACCESS_AUD` | Access アプリケーションの Audience タグ |
+| `pnpm fmt` | Oxfmt と rustfmt で整形 |
+| `pnpm check` | Oxlint で型と lint を検査し、Clippy を実行 |
+| `pnpm test` | Vitest と Rust のテストを実行 |
+| `pnpm verify` | CI と同じ順に整形の確認、静的検査、テストを実行 |
+| `pnpm build` | Pages と Worker の配信用ファイルを生成 |
+| `pnpm --dir frontend generate:holidays` | 2020〜2050 年の祝日データを再生成 |
 
-Pages Functions の Access Plugin が JWT を検証し、認証済みユーザーの `sub` を `x-authenticated-user-id` ヘッダーとして Worker に転送します。
-
-### デプロイ
-
-```bash
-# フロントエンド .env を作成
-cp frontend/.env.production.example frontend/.env.production
-# VITE_VAPID_PUBLIC_KEY を設定
-
-mise run deploy
-```
-
-> [!TIP]
-> デバッグ目的で Worker を直接公開する場合は `backend/worker/wrangler.toml` に `FRONTEND_ORIGIN` を設定してください。未設定時は CORS ヘッダーを出力しません。
-
-## Development
+検証だけなら、最初のインストールを次の手順に置き換えると、Worker 用の CLI のコンパイルを省けます。D1 の設定も不要です。
 
 ```bash
-mise tasks   # 利用可能なタスク一覧
+pnpm --filter ./frontend install --frozen-lockfile --ignore-scripts
+pnpm verify
 ```
 
-| コマンド | 説明 |
-|---|---|
-| `mise run dev-frontend` | フロントエンド dev server |
-| `mise run dev-backend` | バックエンド dev server |
-| `mise run test` | 全テスト実行 |
-| `mise run lint` | 全 lint 実行 |
-| `mise run fmt` | 全フォーマット実行 |
+依存関係の更新時は、公開から 7 日以上経過したバージョンを選びます。Cargo のコマンドは `backend/.cargo/config.toml` が読み込まれるよう、`backend` 以下で実行してください。
 
-Worker の dev server が `http://127.0.0.1:8787` 以外で起動する場合は `VITE_API_PROXY_TARGET` で上書きできます。
+## Cloudflare にデプロイする
 
-本番と同じ認証フローをローカルで試すには `wrangler pages dev` を使ってください。
+### 初期設定
 
-### マイグレーション
-
-スキーマ変更は `backend/worker/migrations/` に番号付き SQL ファイルとして追加し、`wrangler d1 migrations` で管理します。適用済みの追跡は自動です。
+Cloudflare にログインし、新規環境の場合だけ D1 と Queue を作成します。
 
 ```bash
-mise run migrate-local    # ローカル D1 に未適用分を適用
-mise run migrate-remote   # リモート D1 に未適用分を適用
+pnpm --dir backend/worker exec cf d1 create --name cylenclar-db
+pnpm --dir backend/worker exec cf queues create --queue-name cylenclar-notifications
 ```
 
-`mise run deploy` はデプロイ前にリモートマイグレーションを自動適用します。
+- 既存環境では、旧 `backend/worker/wrangler.toml` の `database_id` を `CYLENCLAR_D1_ID` に設定します。新規環境では作成した D1 の UUID を使います。
+- [Cloudflare Access](https://one.dash.cloudflare.com) で Pages のドメインを保護し、Pages Functions に `CLOUDFLARE_ACCESS_DOMAIN`（`https://<team>.cloudflareaccess.com`）と `CLOUDFLARE_ACCESS_AUD`（アプリケーションの Audience タグ）を設定します。Pages Functions は JWT を検証し、利用者の `sub` を `x-authenticated-user-id` としてサービスバインディング `API` 経由で非公開の Worker に渡します。
+- Web Push を使う場合は VAPID 鍵ペアを用意します。`frontend/.env.production.example` を `frontend/.env.production` にコピーし、公開鍵を `VITE_VAPID_PUBLIC_KEY` に設定します。Worker のシークレットに `VAPID_PRIVATE_KEY_PEM`（PEM 形式の秘密鍵）と `VAPID_SUBJECT`（mailto URI またはアプリの URL）を登録します。
+
+### ビルドと配信
+
+本番の D1 の UUID を設定してから、Worker の配信内容を確認します。
+
+```bash
+export CYLENCLAR_D1_ID='<本番の D1 の UUID>'
+pnpm build
+pnpm --dir backend/worker exec cf deploy --prebuilt --dry-run
+```
+
+以下は本番を変更します。`backend/worker/migrations/` の未適用の SQL、Worker、Pages の順に反映します。Pages の配信と、cf CLI が内部で呼び出す Worker のビルドには Wrangler を使います。
+
+```bash
+pnpm --dir backend/worker exec cf d1 migrations apply "$CYLENCLAR_D1_ID" &&
+  pnpm --dir backend/worker exec cf deploy --prebuilt &&
+  pnpm --dir frontend exec wrangler pages deploy dist --project-name cylenclar
+```
 
 ## License
 

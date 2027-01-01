@@ -8,6 +8,7 @@ build/
 
 # Cloudflare
 .wrangler/
+.cloudflare/
 .dev.vars
 backend/worker/wrangler.toml
 
