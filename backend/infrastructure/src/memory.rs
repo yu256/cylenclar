@@ -12,8 +12,10 @@ use cylenclar_domain::{
     NotificationTargetId, OccurrenceActionState, OrdinaryEvent, ProjectionState, PushSubscription,
     PushSubscriptionId, UserId, UtcDateTime,
 };
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, OnceLock},
+};
 
 #[derive(Default)]
 struct MemoryState {
