@@ -117,35 +117,6 @@ where
     }
 }
 
-pub async fn claim_due<R, C>(
-    repository: &R,
-    clock: &C,
-    limit: usize,
-) -> Result<Vec<NotificationJob>, ApplicationError>
-where
-    R: NotificationTargetReader + NotificationTargetWriter,
-    C: Clock,
-{
-    let now = clock.now();
-    let claim_until = UtcDateTime::new(now.as_utc() + Duration::minutes(5));
-    let mut jobs = Vec::new();
-
-    let mut claimed_targets = Vec::new();
-    for mut target in repository.list_due_notification_targets(now, limit).await? {
-        let claim_token = ClaimToken::new(target.id, now);
-        target.claim(claim_token, claim_until, now)?;
-        jobs.push(NotificationJob {
-            target_id: target.id,
-        });
-        claimed_targets.push(target);
-    }
-    repository
-        .save_notification_targets(&claimed_targets)
-        .await?;
-
-    Ok(jobs)
-}
-
 pub async fn dispatch<R, C, S>(
     repository: &R,
     clock: &C,
@@ -153,8 +124,7 @@ pub async fn dispatch<R, C, S>(
     sender: &S,
 ) -> Result<DispatchReport, ApplicationError>
 where
-    R: NotificationTargetReader
-        + NotificationTargetWriter
+    R: NotificationTargetWriter
         + PushSubscriptionReader
         + NotificationDispatchWriter
         + EventReader
@@ -163,29 +133,23 @@ where
     C: Clock,
     S: PushSender,
 {
-    let now = clock.now();
     if let Some(report) = crate::notices::dispatch(repository, clock, target_id, sender).await? {
         return Ok(report);
     }
-    // A duplicate delivery can arrive after a contract lease was taken or an event deleted.
-    let Some(mut target) = repository.get_notification_target(target_id).await? else {
+    // Queue messages can be delivered more than once. Only the consumer acquires a lease.
+    let now = clock.now();
+    let token = ClaimToken::new(target_id, now);
+    let until = UtcDateTime::new(now.as_utc() + Duration::minutes(5));
+    let Some(mut target) = repository
+        .claim_event_target(target_id, &token, now, until)
+        .await?
+    else {
         return Ok(DispatchReport {
             target_id,
             sent: 0,
             failed: 0,
         });
     };
-    if !matches!(
-        target.status,
-        cylenclar_domain::NotificationStatus::Claimed
-            | cylenclar_domain::NotificationStatus::Queued
-    ) {
-        return Ok(DispatchReport {
-            target_id,
-            sent: 0,
-            failed: 0,
-        });
-    }
     let (message, subscriptions) = futures::join!(
         build_notification_message(repository, &target),
         repository.list_push_subscriptions(target.owner_id),
@@ -195,7 +159,7 @@ where
 
     if subscriptions.is_empty() {
         target.mark_failed("no active push subscriptions", now)?;
-        repository.save_notification_target(&target).await?;
+        repository.finish_event_target(&target, &token).await?;
         return Ok(DispatchReport {
             target_id,
             sent: 0,
@@ -218,6 +182,13 @@ where
         );
         repository.save_notification_dispatch(&dispatch).await?;
 
+        if clock.now() >= until {
+            return Ok(DispatchReport {
+                target_id,
+                sent,
+                failed,
+            });
+        }
         match sender.send(&subscription, &message).await {
             Ok(status_code) => {
                 dispatch.mark_sent(status_code, now);
@@ -233,6 +204,7 @@ where
         repository.save_notification_dispatch(&dispatch).await?;
     }
 
+    let now = clock.now();
     if sent > 0 {
         target.mark_sent(now)?;
     } else {
@@ -241,7 +213,7 @@ where
             now,
         )?;
     }
-    repository.save_notification_target(&target).await?;
+    repository.finish_event_target(&target, &token).await?;
 
     Ok(DispatchReport {
         target_id,
@@ -250,7 +222,7 @@ where
     })
 }
 
-pub async fn claim_event_jobs<R, C>(
+pub async fn collect_event_jobs<R, C>(
     repository: &R,
     clock: &C,
 ) -> std::result::Result<(auto_complete::AutoCompleteReport, Vec<NotificationJob>), ApplicationError>
@@ -263,6 +235,6 @@ where
     C: Clock,
 {
     let auto_complete_report = auto_complete::run(repository, clock).await?;
-    let jobs = claim_due(repository, clock, 100).await?;
+    let jobs = repository.list_due_event_jobs(clock.now(), 100).await?;
     Ok((auto_complete_report, jobs))
 }

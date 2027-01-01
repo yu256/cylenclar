@@ -587,7 +587,7 @@ async fn run_scheduled(env: Env) -> Result<()> {
 }
 
 async fn run_event_jobs(env: &Env, repository: &D1Repository, clock: &SystemClock) -> Result<()> {
-    let (auto_complete_report, jobs) = notifications::claim_event_jobs(repository, clock)
+    let (auto_complete_report, jobs) = notifications::collect_event_jobs(repository, clock)
         .await
         .map_err(worker_error)?;
     if auto_complete_report.completed_events > 0 {

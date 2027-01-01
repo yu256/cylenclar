@@ -1,6 +1,12 @@
 import { createContext, useContext } from "react";
 import type { Money } from "../api/contracts-api";
-import { moveFirst, plusDays, type Draft, type Period } from "../model/contract-form";
+import {
+  effectiveRenewal,
+  moveFirst,
+  plusDays,
+  type Draft,
+  type Period,
+} from "../model/contract-form";
 import { Input } from "@/shared/ui/input";
 import { Button } from "@/shared/ui/button";
 import { CurrencyCombobox } from "@/shared/ui/currency-combobox";
@@ -46,11 +52,13 @@ export function Choice<T extends string>({
   value,
   set,
   options,
+  disabledOption,
 }: {
   label: string;
   value: T;
   set: (v: T) => void;
   options: Record<T, string>;
+  disabledOption?: T;
 }) {
   return (
     <label className="grid min-w-0 gap-1.5 text-sm">
@@ -61,7 +69,7 @@ export function Choice<T extends string>({
         onChange={(e) => set(e.target.value as T)}
       >
         {Object.entries<string>(options).map(([k, v]) => (
-          <option key={k} value={k}>
+          <option key={k} disabled={k === disabledOption} value={k}>
             {v}
           </option>
         ))}
@@ -200,7 +208,6 @@ export function TermsFields({
           patch({
             frequency,
             changedCycle: frequency !== "unspecified",
-            renewal: frequency === "recurring" ? "with_billing" : "none",
           })
         }
       />
@@ -264,7 +271,14 @@ export function TermsFields({
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => patch({ limit: d.renewal === "none" ? "absolute" : "before_renewal" })}
+            onClick={() =>
+              patch({
+                limit:
+                  effectiveRenewal(d.frequency, d.renewal) === "none"
+                    ? "absolute"
+                    : "before_renewal",
+              })
+            }
           >
             解約期限を追加
           </Button>
@@ -349,7 +363,8 @@ export function TermsFields({
         <div className="mt-4 grid gap-3">
           <Choice
             label="更新"
-            value={d.renewal}
+            value={effectiveRenewal(d.frequency, d.renewal)}
+            disabledOption={d.frequency === "recurring" ? undefined : "with_billing"}
             set={(renewal) => patch({ renewal })}
             options={{
               none: "更新なし",

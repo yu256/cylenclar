@@ -150,7 +150,9 @@ export function PendingItemsPage() {
     setSelectedIds((current) => current.filter((id) => selectableIds.has(id)));
   }, [items]);
 
-  const grouped = [...groupByDate(filteredItems, viewerTz).entries()];
+  const grouped = [...groupByDate(filteredItems, viewerTz).entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  );
   const overdueCount = filteredItems.filter((item) => item.is_overdue).length;
   const pendingCount = filteredItems.length;
   const selectedItems = displayItems.filter((item) => selectedIdSet.has(item.id));
@@ -329,7 +331,7 @@ export function PendingItemsPage() {
             <Card key={dateKey} className="app-panel overflow-hidden">
               <CardHeader className="flex flex-col gap-3 px-6 py-5 md:flex-row md:items-center md:justify-between">
                 <div className="flex flex-wrap items-baseline gap-3">
-                  <CardTitle className="text-2xl">{formatDayLabel(new Date(dateKey))}</CardTitle>
+                  <CardTitle className="text-2xl">{formatDayLabel(dateKey)}</CardTitle>
                   <span className="text-sm text-muted-foreground">
                     {formatRelativeDayLabel(dateKey)}
                   </span>

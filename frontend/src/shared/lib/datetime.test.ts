@@ -1,6 +1,11 @@
 import { describe, expect, test } from "vitest";
 
-import { formatDualTimezoneLabel, formatViewerLocalTime, utcToDateKeyInTimezone } from "./datetime";
+import {
+  formatDayLabel,
+  formatDualTimezoneLabel,
+  formatViewerLocalTime,
+  utcToDateKeyInTimezone,
+} from "./datetime";
 
 describe("utcToDateKeyInTimezone", () => {
   test("UTC midnight stays same date in UTC", () => {
@@ -51,4 +56,8 @@ describe("formatDualTimezoneLabel", () => {
     );
     expect(result).toBe("09:00 ET → 22:00 JST");
   });
+});
+
+test("day headings preserve the grouped date west of UTC", () => {
+  expect(formatDayLabel("2027-01-15")).toContain("1月15日");
 });

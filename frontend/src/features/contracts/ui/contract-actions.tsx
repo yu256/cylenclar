@@ -29,15 +29,15 @@ export const actions = {
 };
 export type Action = keyof typeof actions;
 export function useRemaining(old: Detail | null, action: Action, preview: Detail | null) {
-  const [last, setLast] = useState(
-    old?.cancellation?.last_service_day ?? old?.terms.service_end ?? "",
-  );
+  const [last, setLast] = useState(old?.cancellation?.last_service_day ?? "");
   const [choice, setRegular] = useState<Regular["kind"] | undefined>(
     old?.cancellation?.regular.kind,
   );
+  const inheritedEnd = old?.terms.service_end;
+  const effectiveEnd = preview?.summary.service_end;
   const propose =
     action === "cancel" &&
-    !!last &&
+    !!(last || inheritedEnd) &&
     old?.summary.state === "active" &&
     old.terms.billing.kind !== "unspecified" &&
     !choice;
@@ -116,7 +116,11 @@ export function useRemaining(old: Detail | null, action: Action, preview: Detail
                 type="date"
                 value={last}
                 set={setLast}
-                label="最終利用日（不明なら空欄）"
+                label={
+                  inheritedEnd
+                    ? "最終利用日（空欄なら契約の利用終了日 " + inheritedEnd + " に連動）"
+                    : "最終利用日（不明なら空欄）"
+                }
               />
             )}
             {!(settle && replace) && (
@@ -142,15 +146,17 @@ export function useRemaining(old: Detail | null, action: Action, preview: Detail
                     through: "最後の請求日を指定",
                   }}
                 />
-                {regular === "until_service_end" && last && lastRows.at(-1)?.on === last && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => throughDate(lastRows.at(-2)?.on)}
-                  >
-                    {last}の請求を除く
-                  </Button>
-                )}
+                {regular === "until_service_end" &&
+                  effectiveEnd &&
+                  lastRows.at(-1)?.on === effectiveEnd && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => throughDate(lastRows.at(-2)?.on)}
+                    >
+                      {effectiveEnd}の請求を除く
+                    </Button>
+                  )}
                 {dates.length > 0 && (
                   <details>
                     <summary>最後の通常請求を選ぶ</summary>

@@ -201,39 +201,38 @@ impl PushSubscriptionWriter for MemoryRepository {
     }
 }
 
+fn event_due(t: &NotificationTarget, now: UtcDateTime) -> bool {
+    t.scheduled_utc_at <= now
+        && match t.status {
+            NotificationStatus::Pending => true,
+            NotificationStatus::RetryWaiting => {
+                t.updated_at.as_utc() + chrono::Duration::minutes(1) <= now.as_utc()
+            }
+            NotificationStatus::Claimed => t.claim_until_utc_at.is_some_and(|end| end <= now),
+            _ => false,
+        }
+}
+
 #[async_trait(?Send)]
 impl NotificationTargetReader for MemoryRepository {
-    async fn list_due_notification_targets(
+    async fn list_due_event_jobs(
         &self,
         due_before: UtcDateTime,
         limit: usize,
-    ) -> Result<Vec<NotificationTarget>, RepositoryError> {
+    ) -> Result<Vec<NotificationJob>, RepositoryError> {
         let mut targets = self
             .targets
             .borrow()
             .values()
-            .filter(|target| {
-                matches!(
-                    target.status,
-                    NotificationStatus::Pending | NotificationStatus::RetryWaiting
-                ) && target.scheduled_utc_at <= due_before
-                    || (target.status == NotificationStatus::Claimed
-                        && target
-                            .claim_until_utc_at
-                            .is_some_and(|end| end <= due_before))
-            })
+            .filter(|target| event_due(target, due_before))
             .cloned()
             .collect::<Vec<_>>();
         targets.sort_by_key(|target| target.scheduled_utc_at);
         targets.truncate(limit);
-        Ok(targets)
-    }
-
-    async fn get_notification_target(
-        &self,
-        target_id: NotificationTargetId,
-    ) -> Result<Option<NotificationTarget>, RepositoryError> {
-        Ok(self.targets.borrow().get(&target_id).cloned())
+        Ok(targets
+            .into_iter()
+            .map(|t| NotificationJob { target_id: t.id })
+            .collect())
     }
 }
 
@@ -254,21 +253,32 @@ impl NotificationTargetWriter for MemoryRepository {
         Ok(())
     }
 
-    async fn save_notification_target(
+    async fn claim_event_target(
+        &self,
+        id: NotificationTargetId,
+        token: &ClaimToken,
+        now: UtcDateTime,
+        until: UtcDateTime,
+    ) -> Result<Option<NotificationTarget>, RepositoryError> {
+        let mut targets = self.targets.borrow_mut();
+        let Some(target) = targets.get_mut(&id).filter(|t| event_due(t, now)) else {
+            return Ok(None);
+        };
+        target.claim(token.clone(), until, now).unwrap();
+        Ok(Some(target.clone()))
+    }
+    async fn finish_event_target(
         &self,
         target: &NotificationTarget,
+        token: &ClaimToken,
     ) -> Result<(), RepositoryError> {
-        self.targets.borrow_mut().insert(target.id, target.clone());
-        Ok(())
-    }
-
-    async fn save_notification_targets(
-        &self,
-        targets: &[NotificationTarget],
-    ) -> Result<(), RepositoryError> {
-        let mut store = self.targets.borrow_mut();
-        for target in targets {
-            store.insert(target.id, target.clone());
+        if let Some(current) = self
+            .targets
+            .borrow_mut()
+            .get_mut(&target.id)
+            .filter(|t| t.claim_token.as_ref() == Some(token))
+        {
+            *current = target.clone();
         }
         Ok(())
     }
@@ -513,7 +523,8 @@ async fn dispatch_notification_marks_target_sent_when_subscription_exists() {
     .await
     .unwrap();
 
-    let jobs = notifications::claim_due(&repository, &clock, 10)
+    let jobs = repository
+        .list_due_event_jobs(clock.now(), 10)
         .await
         .unwrap();
     let report = notifications::dispatch(&repository, &clock, jobs[0].target_id, &SuccessfulSender)
@@ -856,7 +867,8 @@ async fn dispatch_notification_marks_target_failed_when_no_active_subscription()
     .await
     .unwrap();
 
-    let jobs = notifications::claim_due(&repository, &clock, 10)
+    let jobs = repository
+        .list_due_event_jobs(clock.now(), 10)
         .await
         .unwrap();
     let report = notifications::dispatch(&repository, &clock, jobs[0].target_id, &SuccessfulSender)
@@ -914,7 +926,8 @@ async fn dispatch_notification_marks_target_retry_waiting_when_sender_fails() {
     .await
     .unwrap();
 
-    let jobs = notifications::claim_due(&repository, &clock, 10)
+    let jobs = repository
+        .list_due_event_jobs(clock.now(), 10)
         .await
         .unwrap();
     let report = notifications::dispatch(&repository, &clock, jobs[0].target_id, &FailingSender)
@@ -940,7 +953,7 @@ async fn dispatch_notification_marks_target_retry_waiting_when_sender_fails() {
 }
 
 #[tokio::test]
-async fn claim_due_notifications_ignores_future_targets_and_respects_limit() {
+async fn event_job_listing_ignores_future_targets_and_respects_limit() {
     let owner_id = UserId::new();
     let repository = MemoryRepository::default();
     let clock = fixed_clock("2026-03-07T00:00:00Z");
@@ -985,7 +998,8 @@ async fn claim_due_notifications_ignores_future_targets_and_respects_limit() {
     .await
     .unwrap();
 
-    let jobs = notifications::claim_due(&repository, &clock, 1)
+    let jobs = repository
+        .list_due_event_jobs(clock.now(), 1)
         .await
         .unwrap();
 
@@ -995,12 +1009,12 @@ async fn claim_due_notifications_ignores_future_targets_and_respects_limit() {
             .notification_target(jobs[0].target_id)
             .unwrap()
             .status,
-        NotificationStatus::Claimed
+        NotificationStatus::Pending
     );
 }
 
 #[tokio::test]
-async fn claim_due_notifications_does_not_return_already_claimed_targets() {
+async fn only_the_current_event_sender_can_finish_a_claim() {
     let owner_id = UserId::new();
     let repository = MemoryRepository::default();
     let clock = fixed_clock("2026-03-07T00:00:00Z");
@@ -1019,22 +1033,55 @@ async fn claim_due_notifications_does_not_return_already_claimed_targets() {
     .await
     .unwrap();
 
-    let first_jobs = notifications::claim_due(&repository, &clock, 10)
+    let first_jobs = repository
+        .list_due_event_jobs(clock.now(), 10)
         .await
         .unwrap();
-    let second_jobs = notifications::claim_due(&repository, &clock, 10)
+    let id = first_jobs[0].target_id;
+    let now = clock.now();
+    let until = fixed_clock("2026-03-07T00:05:00Z").now();
+    let later = fixed_clock("2026-03-07T00:10:00Z").now();
+    let first = ClaimToken::new(id, now);
+    let mut stale = repository
+        .claim_event_target(id, &first, now, until)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(repository
+        .claim_event_target(id, &first, now, until)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(repository
+        .list_due_event_jobs(clock.now(), 10)
+        .await
+        .unwrap()
+        .is_empty());
+    let second = ClaimToken::new(id, until);
+    let mut current = repository
+        .claim_event_target(id, &second, until, later)
+        .await
+        .unwrap()
+        .unwrap();
+    stale.mark_sent(until).unwrap();
+    repository
+        .finish_event_target(&stale, &first)
         .await
         .unwrap();
-
-    assert_eq!(first_jobs.len(), 1);
-    assert!(second_jobs.is_empty());
     assert_eq!(
-        repository
-            .notification_target(first_jobs[0].target_id)
-            .unwrap()
-            .status,
-        NotificationStatus::Claimed
+        repository.notification_target(id).unwrap().claim_token,
+        Some(second.clone())
     );
+    repository
+        .replace_notification_targets(owner_id, current.source, vec![])
+        .await
+        .unwrap();
+    current.mark_sent(until).unwrap();
+    repository
+        .finish_event_target(&current, &second)
+        .await
+        .unwrap();
+    assert!(repository.notification_target(id).is_none());
 }
 
 #[tokio::test]
@@ -1678,7 +1725,8 @@ async fn dispatch_sends_notification_with_event_action_data() {
     .await
     .unwrap();
 
-    let jobs = notifications::claim_due(&repository, &clock, 10)
+    let jobs = repository
+        .list_due_event_jobs(clock.now(), 10)
         .await
         .unwrap();
     let sender = CapturingSender::new();
@@ -1739,7 +1787,8 @@ async fn dispatch_sends_to_all_subscriptions_when_multiple_registered() {
         .unwrap();
     }
 
-    let jobs = notifications::claim_due(&repository, &clock, 10)
+    let jobs = repository
+        .list_due_event_jobs(clock.now(), 10)
         .await
         .unwrap();
     let report = notifications::dispatch(&repository, &clock, jobs[0].target_id, &SuccessfulSender)
@@ -1758,7 +1807,7 @@ async fn dispatch_sends_to_all_subscriptions_when_multiple_registered() {
 }
 
 #[tokio::test]
-async fn claim_due_picks_up_retry_waiting_target_for_reattempt() {
+async fn failed_event_delivery_can_be_retried_after_one_minute() {
     let owner_id = UserId::new();
     let repository = MemoryRepository::default();
     let clock = fixed_clock("2026-03-07T00:00:00Z");
@@ -1791,7 +1840,8 @@ async fn claim_due_picks_up_retry_waiting_target_for_reattempt() {
     .unwrap();
 
     // First attempt: sender fails → RetryWaiting
-    let jobs = notifications::claim_due(&repository, &clock, 10)
+    let jobs = repository
+        .list_due_event_jobs(clock.now(), 10)
         .await
         .unwrap();
     notifications::dispatch(&repository, &clock, jobs[0].target_id, &FailingSender)
@@ -1805,8 +1855,16 @@ async fn claim_due_picks_up_retry_waiting_target_for_reattempt() {
         NotificationStatus::RetryWaiting
     );
 
-    // Second claim: RetryWaiting target should be picked up again
-    let retry_jobs = notifications::claim_due(&repository, &clock, 10)
+    assert!(repository
+        .list_due_event_jobs(clock.now(), 10)
+        .await
+        .unwrap()
+        .is_empty());
+    let clock = FixedClock {
+        now: UtcDateTime::new(clock.now().as_utc() + chrono::Duration::minutes(1)),
+    };
+    let retry_jobs = repository
+        .list_due_event_jobs(clock.now(), 10)
         .await
         .unwrap();
     assert_eq!(retry_jobs.len(), 1);
@@ -1846,7 +1904,7 @@ fn sample_event(owner_id: UserId, title: &str, local_at: &str, now: UtcDateTime)
 }
 
 #[tokio::test]
-async fn claim_event_jobs_auto_completes_expired_events_before_claiming_notifications() {
+async fn collect_event_jobs_auto_completes_expired_events_before_listing_notifications() {
     let repository = MemoryRepository::default();
     let creation_clock = fixed_clock("2026-03-05T00:00:00Z");
     let run_clock = fixed_clock("2026-03-10T00:00:00Z");
@@ -1875,12 +1933,12 @@ async fn claim_event_jobs_auto_completes_expired_events_before_claiming_notifica
     .unwrap();
 
     let due_targets =
-        NotificationTargetReader::list_due_notification_targets(&repository, run_clock.now(), 100)
+        NotificationTargetReader::list_due_event_jobs(&repository, run_clock.now(), 100)
             .await
             .unwrap();
     assert_eq!(due_targets.len(), 1);
 
-    let (report, jobs) = notifications::claim_event_jobs(&repository, &run_clock)
+    let (report, jobs) = notifications::collect_event_jobs(&repository, &run_clock)
         .await
         .unwrap();
 
@@ -1897,7 +1955,7 @@ async fn claim_event_jobs_auto_completes_expired_events_before_claiming_notifica
 }
 
 #[tokio::test]
-async fn claim_event_jobs_keeps_due_notifications_for_future_events() {
+async fn collect_event_jobs_keeps_due_notifications_for_future_events() {
     let repository = MemoryRepository::default();
     let creation_clock = fixed_clock("2026-03-05T00:00:00Z");
     let run_clock = fixed_clock("2026-03-10T00:00:00Z");
@@ -1926,12 +1984,12 @@ async fn claim_event_jobs_keeps_due_notifications_for_future_events() {
     .unwrap();
 
     let due_targets =
-        NotificationTargetReader::list_due_notification_targets(&repository, run_clock.now(), 100)
+        NotificationTargetReader::list_due_event_jobs(&repository, run_clock.now(), 100)
             .await
             .unwrap();
     assert_eq!(due_targets.len(), 1);
 
-    let (report, jobs) = notifications::claim_event_jobs(&repository, &run_clock)
+    let (report, jobs) = notifications::collect_event_jobs(&repository, &run_clock)
         .await
         .unwrap();
 

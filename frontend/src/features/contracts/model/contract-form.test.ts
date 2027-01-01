@@ -149,3 +149,21 @@ test.each([
 ])("focuses the corresponding input for %s", (path, name) => {
   expect(fieldForIssue(path, draft(null))).toBe(name);
 });
+
+test.each(["independent", "none", "with_billing"] as const)(
+  "keeps %s renewal across billing changes",
+  (renewal) => {
+    const d = draft(null, "2027-01-15");
+    d.title = "Video";
+    d.renewal = renewal;
+    d.renewOn = "2027-07-01";
+    const initial = build(d, null, false).command.terms?.renewal;
+    for (const frequency of ["once", "unspecified", "recurring"] as const) {
+      d.frequency = frequency;
+      const expected =
+        frequency !== "recurring" && renewal === "with_billing" ? { kind: "none" } : initial;
+      for (const preview of [true, false])
+        expect(build(d, null, preview).command.terms?.renewal).toEqual(expected);
+    }
+  },
+);

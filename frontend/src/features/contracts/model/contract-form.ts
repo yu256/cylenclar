@@ -165,6 +165,11 @@ export function pricing(d: Draft): Pricing | null {
 function seconds(s: string) {
   return s.length === 16 || s.length === 5 ? s + ":00" : s;
 }
+// A temporary change to billing must not erase the chosen renewal schedule.
+export function effectiveRenewal(frequency: Draft["frequency"], renewal: Draft["renewal"]) {
+  return frequency !== "recurring" && renewal === "with_billing" ? "none" : renewal;
+}
+
 export function build(d: Draft, old: Detail | null, preview: boolean) {
   const omitted: string[] = [];
   const errors: Record<string, string> = {};
@@ -179,14 +184,15 @@ export function build(d: Draft, old: Detail | null, preview: boolean) {
     }
   }
   const b = billing(d);
+  const renewal = effectiveRenewal(b.kind, d.renewal);
   const r: Renewal =
-    d.renewal === "independent"
+    renewal === "independent"
       ? {
           kind: "independent",
           first: required(d.renewOn, "renewOn"),
           cadence: cadence(d.renewCycle, d.renewOn, "renewCycle"),
         }
-      : { kind: d.renewal === "with_billing" && b.kind === "recurring" ? "with_billing" : "none" };
+      : { kind: renewal };
   const t: Terms = {
     zone: d.zone,
     start: d.start || null,

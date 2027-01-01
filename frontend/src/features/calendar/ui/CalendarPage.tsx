@@ -500,7 +500,7 @@ export function CalendarPage() {
         >
           <SheetContent side="bottom" className="max-h-[85dvh] rounded-t-[28px]">
             <SheetHeader className="pb-0">
-              <SheetTitle className="text-2xl">{formatDayLabel(new Date(activeDayKey))}</SheetTitle>
+              <SheetTitle className="text-2xl">{formatDayLabel(activeDayKey)}</SheetTitle>
               {(() => {
                 const h = getHoliday(activeDayKey, viewerTz);
                 return h ? <p className="text-sm font-medium text-red-500">{h}</p> : null;
@@ -519,7 +519,7 @@ export function CalendarPage() {
         <div className="hidden space-y-6 @6xl/calendar-page:sticky @6xl/calendar-page:top-6 @6xl/calendar-page:block @6xl/calendar-page:h-fit">
           <Card className="app-panel">
             <CardHeader className="px-6 py-5">
-              <CardTitle className="text-2xl">{formatDayLabel(new Date(activeDayKey))}</CardTitle>
+              <CardTitle className="text-2xl">{formatDayLabel(activeDayKey)}</CardTitle>
               {(() => {
                 const h = getHoliday(activeDayKey, viewerTz);
                 return h ? <p className="mt-1 text-sm font-medium text-red-500">{h}</p> : null;

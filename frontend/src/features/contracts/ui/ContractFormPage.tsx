@@ -289,6 +289,8 @@ function Editor({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [server, setServer] = useState("");
   const [latest, setLatest] = useState<Detail>();
+  const [pendingWrite, setPendingWrite] = useState<{ id: string; conflict: boolean }>();
+  const [deleted, setDeleted] = useState(false);
   const [busy, setBusy] = useState(false);
   const form = useRef<HTMLFormElement>(null);
   const sequence = useRef(0);
@@ -370,8 +372,49 @@ function Editor({
       field.scrollIntoView({ block: "center" });
     }
   }
+  const path = "/contracts/" + id;
+  async function checkWrite(write: { id: string; conflict: boolean }) {
+    setError("保存結果を確認しています。");
+    let current: Detail;
+    try {
+      current = await getContract(id);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) {
+        setPendingWrite(undefined);
+        if (action === "delete") await navigate("/contracts");
+        else if (old) {
+          setDeleted(true);
+          setError("契約が削除されたため保存できません。");
+        } else setError("未登録です。入力内容を確認してもう一度保存してください。");
+      } else {
+        setPendingWrite(write);
+        setError("保存結果がわかりません。通信が回復したら「保存結果を再確認」を押してください。");
+      }
+      return;
+    }
+    setPendingWrite(undefined);
+    const result = reconcile(current, old, write.id);
+    if (result === "saved") {
+      await navigate(path, { replace: true });
+      close();
+    } else if (result === "retry" && !write.conflict) {
+      setError("変更は保存されていません。入力内容を確認してもう一度保存してください。");
+    } else {
+      setLatest(current);
+      setError("最新の登録内容と入力内容を比較してください。");
+    }
+  }
   async function save() {
-    if (busy) return;
+    if (busy || latest || deleted) return;
+    if (pendingWrite) {
+      setBusy(true);
+      try {
+        await checkWrite(pendingWrite);
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     setError("");
     let body;
     try {
@@ -385,7 +428,6 @@ function Editor({
       return;
     }
     setBusy(true);
-    const path = "/contracts/" + id;
     const writeId = crypto.randomUUID();
     try {
       if (action === "delete") {
@@ -410,28 +452,7 @@ function Editor({
         setFieldErrors({ [field]: explain(e) });
         focus(field);
       } else {
-        setError("保存結果を確認しています。");
-        try {
-          const current = await getContract(id);
-          const result = reconcile(current, old, writeId);
-          if (result === "retry" && !(e instanceof ApiError && e.status === 409)) {
-            setError("変更は保存されていません。入力内容を確認してもう一度保存してください。");
-            return;
-          }
-          if (result === "saved") {
-            await navigate(path, { replace: true });
-            close();
-            return;
-          }
-          setLatest(current);
-          setError("最新の登録内容と入力内容を比較してください。");
-        } catch (readError) {
-          if (readError instanceof ApiError && readError.status === 404) {
-            if (action === "delete") await navigate("/contracts");
-            else
-              setError(old ? "契約が見つかりません。" : "未登録です。同じIDで再度保存できます。");
-          } else setError("保存結果を確認できません。通信が回復したら詳細を確認してください。");
-        }
+        await checkWrite({ id: writeId, conflict: e instanceof ApiError && e.status === 409 });
       }
     } finally {
       setBusy(false);
@@ -477,78 +498,80 @@ function Editor({
               {old.title}　{nextText(old.summary)}
             </p>
           )}
-          {action === "edit" && old && old.charges.some((c) => c.replaces_on) && (
-            <div className="space-y-2 rounded-xl bg-secondary p-3">
-              <h2>今後の請求を変更</h2>
-              <p>割引の残り回数を引き継ぎます。変更を始める請求を選んでください。</p>
-              {old.charges
-                .filter((c) => c.replaces_on)
-                .map((c) => (
-                  <Button
-                    type="button"
-                    key={c.on}
-                    variant="outline"
-                    disabled={!same(d, draft(old, date))}
-                    onClick={() => change(c)}
-                  >
-                    {c.on}　{money(c.price)}から
-                  </Button>
-                ))}
-              {!same(d, draft(old, date)) && (
-                <p>訂正を保存するか、変更を破棄してから選択してください。</p>
-              )}
-              <p>以下は登録時の条件の訂正です。基準日や料金を直すと割引も最初から計算します。</p>
-            </div>
-          )}
-          {edit && (
-            <TermsFields
-              d={d}
-              patch={(v) => {
-                if (v.last !== undefined || v.on !== undefined) setConfirmedTrial(false);
-                patch(v);
-              }}
-              existing={!!old}
-              keep={keep}
-              setKeep={setKeep}
-            />
-          )}
-          {trialOverlap && (
-            <label>
-              <input
-                type="checkbox"
-                checked={confirmedTrial}
-                onChange={(e) => setConfirmedTrial(e.target.checked)}
-              />{" "}
-              無料期間中の初回請求日を{d.on}のままにする
-            </label>
-          )}
-          {action === "pause" && due && (
-            <label>
-              <input
-                type="checkbox"
-                checked={keepToday}
-                onChange={(e) => setKeepToday(e.target.checked)}
-              />{" "}
-              本日の請求を残す
-            </label>
-          )}
-          {action === "undo_pause" && <p>休止していなかった場合の日程と料金に戻します。</p>}
-          {action === "clear_cancellation" && old?.cancellation?.settlement && (
-            <label>
-              <input
-                type="checkbox"
-                checked={remove}
-                onChange={(e) => setRemove(e.target.checked)}
-              />{" "}
-              {old.cancellation.settlement.on}の精算 {money(old.cancellation.settlement.amount)}{" "}
-              も削除する
-            </label>
-          )}
-          {action === "plan" && (
-            <Field type="date" name="on" label="手続き予定日" value={on} set={setOn} />
-          )}
-          {future && schedule.fields}
-          {remaining.fields}
+          <fieldset className="contents" disabled={busy || !!pendingWrite || deleted}>
+            {action === "edit" && old && old.charges.some((c) => c.replaces_on) && (
+              <div className="space-y-2 rounded-xl bg-secondary p-3">
+                <h2>今後の請求を変更</h2>
+                <p>割引の残り回数を引き継ぎます。変更を始める請求を選んでください。</p>
+                {old.charges
+                  .filter((c) => c.replaces_on)
+                  .map((c) => (
+                    <Button
+                      type="button"
+                      key={c.on}
+                      variant="outline"
+                      disabled={!same(d, draft(old, date))}
+                      onClick={() => change(c)}
+                    >
+                      {c.on}　{money(c.price)}から
+                    </Button>
+                  ))}
+                {!same(d, draft(old, date)) && (
+                  <p>訂正を保存するか、変更を破棄してから選択してください。</p>
+                )}
+                <p>以下は登録時の条件の訂正です。基準日や料金を直すと割引も最初から計算します。</p>
+              </div>
+            )}
+            {edit && (
+              <TermsFields
+                d={d}
+                patch={(v) => {
+                  if (v.last !== undefined || v.on !== undefined) setConfirmedTrial(false);
+                  patch(v);
+                }}
+                existing={!!old}
+                keep={keep}
+                setKeep={setKeep}
+              />
+            )}
+            {trialOverlap && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={confirmedTrial}
+                  onChange={(e) => setConfirmedTrial(e.target.checked)}
+                />{" "}
+                無料期間中の初回請求日を{d.on}のままにする
+              </label>
+            )}
+            {action === "pause" && due && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={keepToday}
+                  onChange={(e) => setKeepToday(e.target.checked)}
+                />{" "}
+                本日の請求を残す
+              </label>
+            )}
+            {action === "undo_pause" && <p>休止していなかった場合の日程と料金に戻します。</p>}
+            {action === "clear_cancellation" && old?.cancellation?.settlement && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={remove}
+                  onChange={(e) => setRemove(e.target.checked)}
+                />{" "}
+                {old.cancellation.settlement.on}の精算 {money(old.cancellation.settlement.amount)}{" "}
+                も削除する
+              </label>
+            )}
+            {action === "plan" && (
+              <Field type="date" name="on" label="手続き予定日" value={on} set={setOn} />
+            )}
+            {future && schedule.fields}
+            {remaining.fields}
+          </fieldset>
           {action === "delete" && <p>この契約と今後のお知らせを削除します。元に戻せません。</p>}
           {error && (
             <p id="contract-error" role="alert" className="text-destructive">
@@ -597,6 +620,7 @@ function Editor({
               type="submit"
               disabled={
                 busy ||
+                deleted ||
                 !!latest ||
                 (action === "clear_cancellation" && !!old?.cancellation?.settlement && !remove)
               }
@@ -604,11 +628,13 @@ function Editor({
             >
               {busy
                 ? "確認中…"
-                : action === "delete"
-                  ? "削除する"
-                  : edit && (d.frequency === "unspecified" || (!d.on && d.frequency !== "once"))
-                    ? "請求日未設定で保存"
-                    : "保存する"}
+                : pendingWrite
+                  ? "保存結果を再確認"
+                  : action === "delete"
+                    ? "削除する"
+                    : edit && (d.frequency === "unspecified" || (!d.on && d.frequency !== "once"))
+                      ? "請求日未設定で保存"
+                      : "保存する"}
             </Button>
           </div>
         </aside>

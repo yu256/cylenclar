@@ -56,6 +56,11 @@ struct PushSubscriptionRow {
     updated_at: UtcDateTime,
 }
 
+// Both the scheduler and the queue consumer must respect live leases and retry delays.
+const DUE_EVENT: &str = "source_type='ordinary_event' AND scheduled_utc_at <= ?1
+ AND (status='pending' OR (status='retry_waiting' AND unixepoch(updated_at)+60<=unixepoch(?1))
+ OR (status='claimed' AND julianday(claim_until_utc_at)<=julianday(?1)))";
+
 fn decode_notification_target_row(
     row: NotificationTargetRow,
 ) -> Result<NotificationTarget, RepositoryError> {
@@ -388,141 +393,61 @@ impl D1Repository {
         Ok(())
     }
 
-    async fn list_due_notification_targets(
+    async fn list_due_event_jobs(
         &self,
         due_before: UtcDateTime,
         limit: usize,
-    ) -> Result<Vec<NotificationTarget>, RepositoryError> {
-        let rows = self
-            .query_many::<NotificationTargetRow>(
-                "SELECT id, owner_id, source_type, source_id, notification_kind, scheduled_local_at, timezone_id, scheduled_utc_at, status, claim_token, claim_until_utc_at, attempt_count, dedupe_key, last_error, created_at, updated_at
-                 FROM notification_targets
-                 WHERE source_type='ordinary_event' AND scheduled_utc_at <= ?1
-                   AND (status IN ('pending', 'retry_waiting') OR (status='claimed' AND julianday(claim_until_utc_at)<=julianday(?1)))
-                 ORDER BY scheduled_utc_at
-                 LIMIT ?",
-                &[to_js(&due_before)?, to_js(&(limit as u32))?],
-            )
-            .await?;
-        rows.into_iter()
-            .map(decode_notification_target_row)
-            .collect()
+    ) -> Result<Vec<NotificationJob>, RepositoryError> {
+        self.query_many(
+            &format!(
+                "SELECT id AS target_id FROM notification_targets
+                      WHERE {DUE_EVENT} ORDER BY scheduled_utc_at, id LIMIT ?2"
+            ),
+            &[to_js(&due_before)?, to_js(&(limit as u32))?],
+        )
+        .await
     }
 
-    async fn get_notification_target(
+    async fn claim_event_target(
         &self,
-        target_id: NotificationTargetId,
+        id: NotificationTargetId,
+        token: &ClaimToken,
+        now: UtcDateTime,
+        until: UtcDateTime,
     ) -> Result<Option<NotificationTarget>, RepositoryError> {
         let row = self
             .query_first::<NotificationTargetRow>(
-                "SELECT id, owner_id, source_type, source_id, notification_kind, scheduled_local_at, timezone_id, scheduled_utc_at, status, claim_token, claim_until_utc_at, attempt_count, dedupe_key, last_error, created_at, updated_at
-                 FROM notification_targets WHERE source_type='ordinary_event' AND id = ?",
-                &[to_js(&target_id)?],
+                &format!(
+                    "UPDATE notification_targets
+                      SET status='claimed', claim_token=?2, claim_until_utc_at=?3, updated_at=?1
+                      WHERE id=?4 AND {DUE_EVENT} RETURNING *"
+                ),
+                &[to_js(&now)?, to_js(token)?, to_js(&until)?, to_js(&id)?],
             )
             .await?;
         row.map(decode_notification_target_row).transpose()
     }
 
-    async fn save_notification_target(
+    async fn finish_event_target(
         &self,
         target: &NotificationTarget,
+        token: &ClaimToken,
     ) -> Result<(), RepositoryError> {
-        let source_type = target.source.source_type();
-        let source_id = target.source.to_string();
         self.run_statement(
-            "INSERT INTO notification_targets
-                (id, owner_id, source_type, source_id, notification_kind, scheduled_local_at, timezone_id, scheduled_utc_at, status, claim_token, claim_until_utc_at, attempt_count, dedupe_key, last_error, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-                owner_id = excluded.owner_id,
-                source_type = excluded.source_type,
-                source_id = excluded.source_id,
-                notification_kind = excluded.notification_kind,
-                scheduled_local_at = excluded.scheduled_local_at,
-                timezone_id = excluded.timezone_id,
-                scheduled_utc_at = excluded.scheduled_utc_at,
-                status = excluded.status,
-                claim_token = excluded.claim_token,
-                claim_until_utc_at = excluded.claim_until_utc_at,
-                attempt_count = excluded.attempt_count,
-                dedupe_key = excluded.dedupe_key,
-                last_error = excluded.last_error,
-                updated_at = excluded.updated_at",
+            "UPDATE notification_targets
+             SET status=?, attempt_count=?, last_error=?, updated_at=?,
+                 claim_token=NULL, claim_until_utc_at=NULL
+             WHERE id=? AND source_type='ordinary_event' AND status='claimed' AND claim_token=?",
             &[
-                to_js(&target.id)?,
-                to_js(&target.owner_id)?,
-                to_js(&source_type)?,
-                to_js(&source_id)?,
-                to_js(&target.notification_kind)?,
-                to_js(&target.scheduled_local_at)?,
-                to_js(&target.timezone_id)?,
-                to_js(&target.scheduled_utc_at)?,
                 to_js(&target.status)?,
-                to_js(&target.claim_token)?,
-                to_js(&target.claim_until_utc_at)?,
                 to_js(&target.attempt_count)?,
-                to_js(&target.dedupe_key)?,
                 to_js(&target.last_error)?,
-                to_js(&target.created_at)?,
                 to_js(&target.updated_at)?,
+                to_js(&target.id)?,
+                to_js(token)?,
             ],
         )
         .await
-    }
-
-    async fn save_notification_targets(
-        &self,
-        targets: &[NotificationTarget],
-    ) -> Result<(), RepositoryError> {
-        if targets.is_empty() {
-            return Ok(());
-        }
-        let insert_sql = "INSERT INTO notification_targets
-                (id, owner_id, source_type, source_id, notification_kind, scheduled_local_at, timezone_id, scheduled_utc_at, status, claim_token, claim_until_utc_at, attempt_count, dedupe_key, last_error, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-                owner_id = excluded.owner_id,
-                source_type = excluded.source_type,
-                source_id = excluded.source_id,
-                notification_kind = excluded.notification_kind,
-                scheduled_local_at = excluded.scheduled_local_at,
-                timezone_id = excluded.timezone_id,
-                scheduled_utc_at = excluded.scheduled_utc_at,
-                status = excluded.status,
-                claim_token = excluded.claim_token,
-                claim_until_utc_at = excluded.claim_until_utc_at,
-                attempt_count = excluded.attempt_count,
-                dedupe_key = excluded.dedupe_key,
-                last_error = excluded.last_error,
-                updated_at = excluded.updated_at";
-        let mut stmts = Vec::with_capacity(targets.len());
-        for target in targets {
-            let source_type = target.source.source_type();
-            let source_id = target.source.to_string();
-            stmts.push(self.prepare_statement(
-                insert_sql,
-                &[
-                    to_js(&target.id)?,
-                    to_js(&target.owner_id)?,
-                    to_js(&source_type)?,
-                    to_js(&source_id)?,
-                    to_js(&target.notification_kind)?,
-                    to_js(&target.scheduled_local_at)?,
-                    to_js(&target.timezone_id)?,
-                    to_js(&target.scheduled_utc_at)?,
-                    to_js(&target.status)?,
-                    to_js(&target.claim_token)?,
-                    to_js(&target.claim_until_utc_at)?,
-                    to_js(&target.attempt_count)?,
-                    to_js(&target.dedupe_key)?,
-                    to_js(&target.last_error)?,
-                    to_js(&target.created_at)?,
-                    to_js(&target.updated_at)?,
-                ],
-            )?);
-        }
-        self.database.batch(stmts).await.map_err(repository_error)?;
-        Ok(())
     }
 
     async fn save_notification_dispatch(
@@ -667,19 +592,12 @@ impl PushSubscriptionWriter for D1Repository {
 
 #[async_trait(?Send)]
 impl NotificationTargetReader for D1Repository {
-    async fn list_due_notification_targets(
+    async fn list_due_event_jobs(
         &self,
         due_before: UtcDateTime,
         limit: usize,
-    ) -> Result<Vec<NotificationTarget>, RepositoryError> {
-        D1Repository::list_due_notification_targets(self, due_before, limit).await
-    }
-
-    async fn get_notification_target(
-        &self,
-        target_id: NotificationTargetId,
-    ) -> Result<Option<NotificationTarget>, RepositoryError> {
-        D1Repository::get_notification_target(self, target_id).await
+    ) -> Result<Vec<NotificationJob>, RepositoryError> {
+        D1Repository::list_due_event_jobs(self, due_before, limit).await
     }
 }
 
@@ -694,18 +612,21 @@ impl NotificationTargetWriter for D1Repository {
         D1Repository::replace_notification_targets(self, owner_id, source, targets).await
     }
 
-    async fn save_notification_target(
+    async fn claim_event_target(
+        &self,
+        id: NotificationTargetId,
+        token: &ClaimToken,
+        now: UtcDateTime,
+        until: UtcDateTime,
+    ) -> Result<Option<NotificationTarget>, RepositoryError> {
+        D1Repository::claim_event_target(self, id, token, now, until).await
+    }
+    async fn finish_event_target(
         &self,
         target: &NotificationTarget,
+        token: &ClaimToken,
     ) -> Result<(), RepositoryError> {
-        D1Repository::save_notification_target(self, target).await
-    }
-
-    async fn save_notification_targets(
-        &self,
-        targets: &[NotificationTarget],
-    ) -> Result<(), RepositoryError> {
-        D1Repository::save_notification_targets(self, targets).await
+        D1Repository::finish_event_target(self, target, token).await
     }
 }
 

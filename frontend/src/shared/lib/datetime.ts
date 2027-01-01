@@ -162,7 +162,9 @@ export function formatMonthLabel(month: Date) {
   return monthFormatter.format(month);
 }
 
-export function formatDayLabel(date: Date) {
+export function formatDayLabel(dateKey: string) {
+  // The caller has already grouped items by calendar day in the viewer's timezone.
+  const date = new Date(dateKey + "T12:00:00");
   return selectDayFormatter(date).format(date);
 }
 

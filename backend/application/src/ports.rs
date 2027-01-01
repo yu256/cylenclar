@@ -1,9 +1,12 @@
-use crate::{dto::NotificationMessage, error::RepositoryError};
+use crate::{
+    dto::{NotificationJob, NotificationMessage},
+    error::RepositoryError,
+};
 use async_trait::async_trait;
 use cylenclar_domain::{
-    subscription::ContractRecord, ContractId, EventId, LocalDateTime, NotificationDispatch,
-    NotificationPreferences, NotificationSourceId, NotificationTarget, NotificationTargetId,
-    OrdinaryEvent, PushSubscription, PushSubscriptionId, UserId, UtcDateTime,
+    subscription::ContractRecord, ClaimToken, ContractId, EventId, LocalDateTime,
+    NotificationDispatch, NotificationPreferences, NotificationSourceId, NotificationTarget,
+    NotificationTargetId, OrdinaryEvent, PushSubscription, PushSubscriptionId, UserId, UtcDateTime,
 };
 
 #[async_trait(?Send)]
@@ -109,15 +112,11 @@ pub trait PushSubscriptionWriter {
 
 #[async_trait(?Send)]
 pub trait NotificationTargetReader {
-    async fn list_due_notification_targets(
+    async fn list_due_event_jobs(
         &self,
         due_before: UtcDateTime,
         limit: usize,
-    ) -> Result<Vec<NotificationTarget>, RepositoryError>;
-    async fn get_notification_target(
-        &self,
-        target_id: NotificationTargetId,
-    ) -> Result<Option<NotificationTarget>, RepositoryError>;
+    ) -> Result<Vec<NotificationJob>, RepositoryError>;
 }
 
 #[async_trait(?Send)]
@@ -128,13 +127,17 @@ pub trait NotificationTargetWriter {
         source: NotificationSourceId,
         targets: Vec<NotificationTarget>,
     ) -> Result<(), RepositoryError>;
-    async fn save_notification_target(
+    async fn claim_event_target(
+        &self,
+        id: NotificationTargetId,
+        token: &ClaimToken,
+        now: UtcDateTime,
+        until: UtcDateTime,
+    ) -> Result<Option<NotificationTarget>, RepositoryError>;
+    async fn finish_event_target(
         &self,
         target: &NotificationTarget,
-    ) -> Result<(), RepositoryError>;
-    async fn save_notification_targets(
-        &self,
-        targets: &[NotificationTarget],
+        token: &ClaimToken,
     ) -> Result<(), RepositoryError>;
 }
 
