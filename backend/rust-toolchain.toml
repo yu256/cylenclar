@@ -1,5 +1,4 @@
 [toolchain]
 channel = "stable"
 profile = "minimal"
-components = ["clippy"]
 targets = ["wasm32-unknown-unknown"]
