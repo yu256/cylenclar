@@ -24,10 +24,11 @@ for (const country of countries) {
       if (h.type !== "public") continue;
       const end = h.end.toTemporalInstant().toZonedDateTimeISO(zone).toPlainDate();
       let day = Temporal.PlainDate.from(h.date.slice(0, 10));
-      while (Temporal.PlainDate.compare(day, end) < 0) {
+      // Some holidays end before midnight on their named date, so that date always counts.
+      do {
         countryHolidays[day.toString()] = h.name;
         day = day.add({ days: 1 });
-      }
+      } while (Temporal.PlainDate.compare(day, end) < 0);
     }
   }
 

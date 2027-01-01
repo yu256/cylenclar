@@ -132,25 +132,18 @@ Worker の初回デプロイ後に、Cloudflare のダッシュボードで `cyl
 
 ### 本番環境への反映
 
-Pages の本番ブランチを確認し、配信するコミットをチェックアウトします。`--branch` は Pages の配信先を指定します。ビルドに使うコードは切り替わりません。
-
-以下は本番ブランチが `main` の場合の例です。既存のプロジェクトで別のブランチを指定している場合は、`--branch` の値を合わせてください。
-
-本番の D1 の UUID を設定し、配信用ファイルを生成します。ドライランの出力で Worker に割り当てた D1 と Queue の名前が `cylenclar-db` と `cylenclar-notifications` になっていることを確認します。
+配信するコミットをチェックアウトし、作業ツリーに意図しない変更がないことを確認してください。次の例では Pages の本番ブランチを `main` としています。引数は配信先のブランチ名です。ビルドには現在の作業ツリーを使います。
 
 ```bash
 export CYLENCLAR_D1_ID='<本番の D1 の UUID>'
-pnpm build
-pnpm --dir backend/worker exec cf deploy --prebuilt --dry-run
+pnpm run deploy:production main
 ```
 
-**以下のコマンドは本番環境を変更します。** D1 に未適用のマイグレーションを適用し、Worker、Pages の順にデプロイします。
+このコマンドは毎回ビルドし、生成された Worker の設定にある D1 の UUID と `CYLENCLAR_D1_ID` を照合してから、Worker のデプロイをドライランします。ビルドが失敗した場合や UUID が一致しない場合は、そこで停止します。
 
-```bash
-pnpm --dir backend/worker exec cf d1 migrations apply "$CYLENCLAR_D1_ID" &&
-  pnpm --dir backend/worker exec cf deploy --prebuilt &&
-  pnpm --dir frontend exec wrangler pages deploy dist --project-name cylenclar --branch main
-```
+表示された UUID を Cloudflare ダッシュボードの本番 D1 と照合し、Pages のブランチ名も確認してください。**`deploy` と入力すると本番環境を変更します。** UUID を再照合し、D1 のマイグレーション、Worker のデプロイ、Pages の配信の順に実行します。
+
+設定を変更する場合は、何も入力せず Enter キーを押して中止し、設定後にコマンドを実行し直してください。
 
 ## ライセンス
 

@@ -46,6 +46,11 @@ describe("getHoliday", () => {
     expect(getHoliday("2026-07-14", "Europe/Paris")).toBe("Fête Nationale de la France");
   });
 
+  test("includes Hari Raya Haji when it ends before local midnight", () => {
+    expect(getHoliday("2026-05-27", "Asia/Singapore")).toBe("Hari Raya Haji");
+    expect(getHoliday("2026-05-28", "Asia/Singapore")).toBeNull();
+  });
+
   test("includes the middle and last days of a multi-day holiday in local time", () => {
     expect(getHoliday("2026-02-17", "Asia/Seoul")).toBe("설날");
     expect(getHoliday("2026-02-18", "Asia/Seoul")).toBe("설날");

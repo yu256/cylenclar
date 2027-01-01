@@ -13,6 +13,7 @@
     "check": "pnpm --dir frontend check && cd backend && cargo clippy --workspace --all-targets --locked -- -D warnings",
     "test": "pnpm --dir frontend test && cd backend && cargo test --workspace --locked",
     "verify": "pnpm fmt:check && pnpm check && pnpm test",
-    "build": "pnpm --dir frontend build && pnpm --dir backend/worker build"
+    "build": "pnpm --dir frontend build && pnpm --dir backend/worker build",
+    "deploy:production": "bash scripts/deploy.sh"
   }
 }
