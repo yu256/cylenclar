@@ -1,8 +1,6 @@
-use crate::error::IdentifierKind;
-use crate::DomainError;
+use crate::{error::IdentifierKind, DomainError};
 use serde::{Deserialize, Serialize};
-use std::fmt;
-use std::str::FromStr;
+use std::{fmt, str::FromStr};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

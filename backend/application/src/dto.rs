@@ -413,7 +413,7 @@ pub struct NotificationActionData {
     pub source_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contract_id: Option<String>,
-    pub completed_state: String,
+    pub completed_state: ViewActionState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

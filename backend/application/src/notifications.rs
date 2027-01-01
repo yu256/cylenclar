@@ -1,7 +1,11 @@
 use crate::{
-    support::build_notification_message, support::load_notification_preferences,
-    support::refresh_event_notification_targets, ApplicationError, Clock, ContractOccurrenceReader,
-    ContractOccurrenceWriter, ContractRecordReader, DispatchReport, EventReader,
+    auto_complete,
+    support::{
+        build_notification_message, load_notification_preferences,
+        refresh_event_notification_targets,
+    },
+    ApplicationError, AutoCompleteReader, Clock, ContractOccurrenceReader,
+    ContractOccurrenceWriter, ContractRecordReader, DispatchReport, EventReader, EventWriter,
     NotificationDispatchWriter, NotificationJob, NotificationPreferencesInput,
     NotificationPreferencesReader, NotificationPreferencesWriter, NotificationSettingsView,
     NotificationTargetReader, NotificationTargetWriter, PushSender, PushSubscriptionInput,
@@ -244,4 +248,23 @@ where
         sent,
         failed,
     })
+}
+
+pub async fn claim_scheduled_jobs<R, C>(
+    repository: &R,
+    clock: &C,
+) -> std::result::Result<(auto_complete::AutoCompleteReport, Vec<NotificationJob>), ApplicationError>
+where
+    R: AutoCompleteReader
+        + EventReader
+        + EventWriter
+        + ContractOccurrenceReader
+        + ContractOccurrenceWriter
+        + NotificationTargetReader
+        + NotificationTargetWriter,
+    C: Clock,
+{
+    let auto_complete_report = auto_complete::run(repository, clock).await?;
+    let jobs = claim_due(repository, clock, 100).await?;
+    Ok((auto_complete_report, jobs))
 }

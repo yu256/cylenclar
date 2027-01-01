@@ -1,7 +1,9 @@
-use crate::contract::OccurrenceActionState;
-use crate::event::EventActionState;
-use crate::notification::NotificationStatus;
-use crate::temporal::{RecurrenceAnchorKind, RecurrenceUnit};
+use crate::{
+    contract::OccurrenceActionState,
+    event::EventActionState,
+    notification::NotificationStatus,
+    temporal::{RecurrenceAnchorKind, RecurrenceUnit},
+};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

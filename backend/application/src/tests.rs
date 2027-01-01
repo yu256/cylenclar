@@ -18,8 +18,10 @@ use cylenclar_domain::{
     OccurrenceKind, OrdinaryEvent, ProjectionState, PushSubscription, PushSubscriptionId,
     RecurrenceRule, RecurrenceUnit, SourceType, TimezoneId, Title, UserId, UtcDateTime,
 };
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+};
 
 #[derive(Clone, Copy)]
 struct FixedClock {
@@ -33,6 +35,10 @@ impl Clock for FixedClock {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "Single-threaded test doubles record writes through shared port references"
+)]
 struct MemoryRepository {
     events: RefCell<HashMap<EventId, OrdinaryEvent>>,
     contracts: RefCell<HashMap<ContractId, cylenclar_domain::ContractRecord>>,
@@ -620,6 +626,10 @@ impl PushSender for SuccessfulSender {
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "Single-threaded test doubles record writes through shared port references"
+)]
 struct CapturingSender {
     messages: RefCell<Vec<crate::NotificationMessage>>,
 }
@@ -627,7 +637,7 @@ struct CapturingSender {
 impl CapturingSender {
     fn new() -> Self {
         Self {
-            messages: RefCell::new(Vec::new()),
+            messages: Default::default(),
         }
     }
 
@@ -2842,7 +2852,10 @@ async fn dispatch_sends_notification_with_event_action_data() {
     );
     assert_eq!(action_data.source_id, event.id.to_string());
     assert_eq!(action_data.contract_id, None);
-    assert_eq!(action_data.completed_state, "completed");
+    assert_eq!(
+        simd_json::to_string(&action_data.completed_state).unwrap(),
+        r#""completed""#
+    );
 }
 
 #[tokio::test]
@@ -2906,7 +2919,10 @@ async fn dispatch_sends_notification_with_occurrence_action_data() {
     );
     assert_eq!(action_data.source_id, billing_occurrence.id.to_string());
     assert_eq!(action_data.contract_id, Some(contract_id.to_string()));
-    assert_eq!(action_data.completed_state, "paid");
+    assert_eq!(
+        simd_json::to_string(&action_data.completed_state).unwrap(),
+        r#""paid""#
+    );
 }
 
 #[tokio::test]
@@ -3187,4 +3203,120 @@ fn contract_prices_distinguish_free_from_unset_and_reject_invalid_terms() {
     ] {
         assert!(body(invalid).is_err(), "{invalid}");
     }
+}
+
+fn sample_event(owner_id: UserId, title: &str, local_at: &str, now: UtcDateTime) -> OrdinaryEvent {
+    OrdinaryEvent::new(
+        owner_id,
+        title,
+        None,
+        EventKind::Deadline,
+        LocalDateTime::parse(local_at).unwrap(),
+        TimezoneId::parse("Asia/Tokyo").unwrap(),
+        Some(24 * 60),
+        now,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn claim_scheduled_jobs_auto_completes_expired_events_before_claiming_notifications() {
+    let repository = MemoryRepository::default();
+    let creation_clock = fixed_clock("2026-03-05T00:00:00Z");
+    let run_clock = fixed_clock("2026-03-10T00:00:00Z");
+    let owner_id = UserId::new();
+    let event = sample_event(
+        owner_id,
+        "Expired",
+        "2026-03-08T09:00:00",
+        creation_clock.now(),
+    );
+    let target = event
+        .notification_target(
+            &NotificationPreferences::default_for(owner_id),
+            creation_clock.now(),
+        )
+        .unwrap()
+        .unwrap();
+    EventWriter::save_event(&repository, &event).await.unwrap();
+    NotificationTargetWriter::replace_notification_targets(
+        &repository,
+        owner_id,
+        NotificationSourceId::OrdinaryEvent(event.id),
+        vec![target],
+    )
+    .await
+    .unwrap();
+
+    let due_targets =
+        NotificationTargetReader::list_due_notification_targets(&repository, run_clock.now(), 100)
+            .await
+            .unwrap();
+    assert_eq!(due_targets.len(), 1);
+
+    let (report, jobs) = notifications::claim_scheduled_jobs(&repository, &run_clock)
+        .await
+        .unwrap();
+
+    assert_eq!(report.completed_events, 1);
+    assert!(jobs.is_empty());
+    assert_eq!(
+        EventReader::get_event(&repository, owner_id, event.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .action_state,
+        EventActionState::Completed
+    );
+}
+
+#[tokio::test]
+async fn claim_scheduled_jobs_keeps_due_notifications_for_future_events() {
+    let repository = MemoryRepository::default();
+    let creation_clock = fixed_clock("2026-03-05T00:00:00Z");
+    let run_clock = fixed_clock("2026-03-10T00:00:00Z");
+    let owner_id = UserId::new();
+    let event = sample_event(
+        owner_id,
+        "Upcoming",
+        "2026-03-11T09:00:00",
+        creation_clock.now(),
+    );
+    let target = event
+        .notification_target(
+            &NotificationPreferences::default_for(owner_id),
+            creation_clock.now(),
+        )
+        .unwrap()
+        .unwrap();
+    EventWriter::save_event(&repository, &event).await.unwrap();
+    NotificationTargetWriter::replace_notification_targets(
+        &repository,
+        owner_id,
+        NotificationSourceId::OrdinaryEvent(event.id),
+        vec![target],
+    )
+    .await
+    .unwrap();
+
+    let due_targets =
+        NotificationTargetReader::list_due_notification_targets(&repository, run_clock.now(), 100)
+            .await
+            .unwrap();
+    assert_eq!(due_targets.len(), 1);
+
+    let (report, jobs) = notifications::claim_scheduled_jobs(&repository, &run_clock)
+        .await
+        .unwrap();
+
+    assert_eq!(report.completed_events, 0);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        EventReader::get_event(&repository, owner_id, event.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .action_state,
+        EventActionState::Pending
+    );
 }

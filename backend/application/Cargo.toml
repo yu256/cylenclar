@@ -13,7 +13,10 @@ chrono = { workspace = true, features = ["std"] }
 cylenclar-domain = { path = "../domain" }
 futures = { version = "0.3.34", default-features = false, features = ["alloc", "async-await"] }
 serde.workspace = true
-simd-json.workspace = true
 
 [dev-dependencies]
+simd-json.workspace = true
 tokio.workspace = true
+
+[lints]
+workspace = true

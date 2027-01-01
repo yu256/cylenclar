@@ -6,11 +6,10 @@ use crate::{
     Month, NotificationPreferences, NotificationTarget, RecurrenceAnchorKind, RecurrenceRule,
     RecurrenceUnit, TimezoneId, UserId, UtcDateTime,
 };
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Datelike, Duration, Months};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::fmt;
-use std::str::FromStr;
+use std::{fmt, str::FromStr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,17 +35,15 @@ pub enum OccurrenceKind {
 
 impl OccurrenceKind {
     pub fn default_lead_time(self) -> NotificationLeadTime {
-        let minutes = match self {
-            Self::FreeTrialEnd => 0,                // at event time
-            Self::FirstCharge => 6 * 60,            // 6 hours
-            Self::CancellationDeadline => 3 * 1440, // 3 days
-            Self::Billing => 2 * 1440,              // 2 days
-            Self::Renewal => 3 * 1440,              // 3 days
-            Self::CancellationScheduled => 1440,    // 1 day
-            Self::ServiceEnd => 3 * 1440,           // 3 days
-        };
-        // Safety: all values are well within MAX_NOTIFICATION_MINUTES
-        NotificationLeadTime::new(minutes).unwrap()
+        match self {
+            Self::FreeTrialEnd => NotificationLeadTime::AT_EVENT,
+            Self::FirstCharge => NotificationLeadTime::SIX_HOURS,
+            Self::CancellationScheduled => NotificationLeadTime::ONE_DAY,
+            Self::Billing => NotificationLeadTime::TWO_DAYS,
+            Self::Renewal | Self::CancellationDeadline | Self::ServiceEnd => {
+                NotificationLeadTime::THREE_DAYS
+            }
+        }
     }
 }
 
@@ -183,12 +180,15 @@ impl ContractAutoSchedule {
             (ContractBillingCadence::Monthly, ContractBillingAnchorKind::MonthStart) => (
                 RecurrenceUnit::Months,
                 RecurrenceAnchorKind::MonthStart,
-                current_or_next_month_start(first_charge_at),
+                current_or_next_month_start(first_charge_at)?,
             ),
             (ContractBillingCadence::Monthly, ContractBillingAnchorKind::MonthEnd) => (
                 RecurrenceUnit::Months,
                 RecurrenceAnchorKind::MonthEnd,
-                current_month_end(first_charge_at),
+                LocalDate::from_anchor(
+                    Some(first_charge_at.as_naive()),
+                    RecurrenceAnchorKind::MonthEnd,
+                )?,
             ),
             (ContractBillingCadence::Yearly, ContractBillingAnchorKind::ChargeDay) => (
                 RecurrenceUnit::Years,
@@ -308,6 +308,7 @@ impl Amount {
             }),
         }
     }
+
     pub fn value(&self) -> Decimal {
         self.0
     }
@@ -382,6 +383,7 @@ impl NaturalKey {
     ) -> Self {
         Self(format!("{contract_id}:{kind:?}:{}", occurs_at.iso_string()).to_lowercase())
     }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -805,7 +807,7 @@ impl ContractOccurrence {
         next_state: OccurrenceActionState,
         now: UtcDateTime,
     ) -> Result<(), DomainError> {
-        let is_valid = allowed_action_states(self.occurrence_kind).contains(&next_state);
+        let is_valid = next_state.is_pending() || next_state == self.completed_state();
         if !is_valid {
             return Err(DomainError::InvalidActionTransition {
                 from: ActionState::Occurrence(self.action_state),
@@ -880,24 +882,12 @@ impl ContractRecord {
     }
 }
 
-fn current_or_next_month_start(value: LocalDate) -> LocalDate {
+fn current_or_next_month_start(value: LocalDate) -> Result<LocalDate, DomainError> {
     let date = value.as_naive();
-    let target = if date.day() == 1 {
-        date
-    } else {
-        let (year, month) = if date.month() == 12 {
-            (date.year() + 1, 1)
-        } else {
-            (date.year(), date.month() + 1)
-        };
-        NaiveDate::from_ymd_opt(year, month, 1).expect("valid month start")
-    };
-    LocalDate::new(target)
-}
-
-fn current_month_end(value: LocalDate) -> LocalDate {
-    let date = value.as_naive();
-    LocalDate::new(month_end(date.year(), date.month()))
+    LocalDate::from_anchor(
+        date.checked_add_months(Months::new(u32::from(date.day() != 1))),
+        RecurrenceAnchorKind::MonthStart,
+    )
 }
 
 fn previous_schedule_anchor(
@@ -905,61 +895,21 @@ fn previous_schedule_anchor(
     unit: RecurrenceUnit,
     anchor_kind: RecurrenceAnchorKind,
 ) -> Result<LocalDate, DomainError> {
-    match unit {
-        RecurrenceUnit::Months => Ok(LocalDate::new(shift_months(
-            value.as_naive(),
-            -1,
-            value.as_naive().day(),
-            anchor_kind,
-        ))),
-        RecurrenceUnit::Years => Ok(LocalDate::new(shift_months(
-            value.as_naive(),
-            -12,
-            value.as_naive().day(),
-            anchor_kind,
-        ))),
-        RecurrenceUnit::Days | RecurrenceUnit::Weeks => Err(DomainError::InvalidRecurrenceAnchor {
-            unit,
-            anchor_kind,
-            anchor_at: value.iso_string().to_string(),
-        }),
-    }
-}
-
-fn shift_months(
-    value: NaiveDate,
-    months: i32,
-    anchor_day: u32,
-    anchor_kind: RecurrenceAnchorKind,
-) -> NaiveDate {
-    let current_year = value.year();
-    let current_month_index = i32::try_from(value.month0()).unwrap_or_default();
-    let total_months = current_year
-        .saturating_mul(12)
-        .saturating_add(current_month_index)
-        .saturating_add(months);
-    let target_year = total_months.div_euclid(12);
-    let target_month = u32::try_from(total_months.rem_euclid(12)).unwrap_or_default() + 1;
-    let target_day = match anchor_kind {
-        RecurrenceAnchorKind::ExactDay => anchor_day.min(days_in_month(target_year, target_month)),
-        RecurrenceAnchorKind::MonthStart => 1,
-        RecurrenceAnchorKind::MonthEnd => days_in_month(target_year, target_month),
+    let months = match unit {
+        RecurrenceUnit::Months => 1,
+        RecurrenceUnit::Years => 12,
+        RecurrenceUnit::Days | RecurrenceUnit::Weeks => {
+            return Err(DomainError::InvalidRecurrenceAnchor {
+                unit,
+                anchor_kind,
+                anchor_at: value.iso_string().to_string(),
+            })
+        }
     };
-    NaiveDate::from_ymd_opt(target_year, target_month, target_day).expect("valid target date")
-}
-
-fn days_in_month(year: i32, month: u32) -> u32 {
-    month_end(year, month).day()
-}
-
-fn month_end(year: i32, month: u32) -> NaiveDate {
-    let first_of_next_month = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1)
-    } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1)
-    }
-    .expect("next month exists");
-    first_of_next_month - Duration::days(1)
+    LocalDate::from_anchor(
+        value.as_naive().checked_sub_months(Months::new(months)),
+        anchor_kind,
+    )
 }
 
 fn decisive_deadline_cap(
@@ -1146,7 +1096,7 @@ pub fn project_contract_occurrences(
                 contract,
                 terms,
                 OccurrenceKind::Billing,
-                if terms.first_charge_at == Some(rule.anchor_at) {
+                if terms.first_charge_at == Some(rule.anchor_at()) {
                     1
                 } else {
                     0
@@ -1299,33 +1249,16 @@ fn default_action_state() -> OccurrenceActionState {
     OccurrenceActionState::Pending
 }
 
-fn completed_action_state(occurrence_kind: OccurrenceKind) -> OccurrenceActionState {
-    let states = allowed_action_states(occurrence_kind);
-    states[states.len() - 1]
-}
-
-fn allowed_action_states(occurrence_kind: OccurrenceKind) -> &'static [OccurrenceActionState] {
-    match occurrence_kind {
-        OccurrenceKind::Billing | OccurrenceKind::FirstCharge => {
-            &[OccurrenceActionState::Pending, OccurrenceActionState::Paid]
-        }
-        OccurrenceKind::Renewal => &[
-            OccurrenceActionState::Pending,
-            OccurrenceActionState::Renewed,
-        ],
+fn completed_action_state(kind: OccurrenceKind) -> OccurrenceActionState {
+    match kind {
+        OccurrenceKind::Billing | OccurrenceKind::FirstCharge => OccurrenceActionState::Paid,
+        OccurrenceKind::Renewal => OccurrenceActionState::Renewed,
         OccurrenceKind::CancellationDeadline
         | OccurrenceKind::CancellationScheduled
-        | OccurrenceKind::ServiceEnd => &[
-            OccurrenceActionState::Pending,
-            OccurrenceActionState::CancellationDone,
-        ],
-        OccurrenceKind::FreeTrialEnd => &[
-            OccurrenceActionState::Pending,
-            OccurrenceActionState::Completed,
-        ],
+        | OccurrenceKind::ServiceEnd => OccurrenceActionState::CancellationDone,
+        OccurrenceKind::FreeTrialEnd => OccurrenceActionState::Completed,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1348,12 +1281,12 @@ mod tests {
         fn from(value: DerivedContractSchedule) -> Self {
             Self {
                 first_charge_at: value.first_charge_at,
-                billing_anchor_at: value.billing_rule.anchor_at,
-                billing_unit: value.billing_rule.unit,
-                billing_anchor_kind: value.billing_rule.anchor_kind,
-                renewal_anchor_at: value.renewal_rule.anchor_at,
-                renewal_unit: value.renewal_rule.unit,
-                renewal_anchor_kind: value.renewal_rule.anchor_kind,
+                billing_anchor_at: value.billing_rule.anchor_at(),
+                billing_unit: value.billing_rule.unit(),
+                billing_anchor_kind: value.billing_rule.anchor_kind(),
+                renewal_anchor_at: value.renewal_rule.anchor_at(),
+                renewal_unit: value.renewal_rule.unit(),
+                renewal_anchor_kind: value.renewal_rule.anchor_kind(),
             }
         }
     }
@@ -3287,7 +3220,7 @@ mod tests {
             })
             .collect();
 
-        // first_charge_at = billing_rule.anchor_at → start_index = 1
+        // first_charge_at = billing_rule.anchor_at() → start_index = 1
         // index 1 → cycle 1: still in phase 0 (cycles < 2) → 500
         // index 2 → cycle 2: phase 1 (ongoing) → 1000
         // index 3 → cycle 3: phase 1 → 1000
@@ -3337,9 +3270,11 @@ mod tests {
             OccurrenceKind::ServiceEnd,
         ];
         for kind in all_kinds {
-            // default_lead_time() calls NotificationLeadTime::new() which
-            // validates against MAX_NOTIFICATION_MINUTES — this must not panic.
-            let _ = kind.default_lead_time();
+            let lead_time = kind.default_lead_time();
+            assert_eq!(
+                NotificationLeadTime::new(lead_time.minutes()),
+                Ok(lead_time)
+            );
         }
     }
 

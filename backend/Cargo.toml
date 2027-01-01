@@ -14,3 +14,9 @@ serde = { version = "1.0.230", features = ["derive"] }
 simd-json = "0.19.0"
 tokio = { version = "1.55.0", features = ["macros", "rt"] }
 worker = { version = "0.9.0", features = ["d1"] }
+
+[workspace.lints.clippy]
+uninlined_format_args = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+disallowed_types = "deny"

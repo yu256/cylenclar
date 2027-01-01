@@ -428,7 +428,6 @@ dependencies = [
  "js-sys",
  "serde",
  "simd-json",
- "tokio",
  "web-push-native",
  "worker",
 ]

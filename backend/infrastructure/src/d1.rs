@@ -13,8 +13,7 @@ use cylenclar_domain::{
     PushSubscriptionId, SourceType, TrialEndOffset, UserId, UtcDateTime,
 };
 use serde::{de::DeserializeOwned, Serialize};
-use worker::wasm_bindgen::JsValue;
-use worker::{d1::serde_wasm_bindgen, D1Database};
+use worker::{d1::serde_wasm_bindgen, wasm_bindgen::JsValue, D1Database};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

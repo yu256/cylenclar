@@ -1,5 +1,4 @@
-use crate::error::EntityKind;
-use crate::DomainError;
+use crate::{error::EntityKind, DomainError};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

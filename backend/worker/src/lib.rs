@@ -1,18 +1,17 @@
 use base64::{engine::general_purpose, Engine as _};
 use cylenclar_application::{
-    action_states, auto_complete, calendar, contracts, events, notifications, pending_items,
-    upcoming, ApplicationError, AutoCompleteReader, BatchActionStateInput, CalendarItemView, Clock,
-    ContractInput, ContractOccurrenceDetailView, ContractOccurrenceReader,
-    ContractOccurrenceWriter, ContractOverviewView, DispatchReport, EventInput, EventReader,
-    EventWriter, NotificationJob, NotificationPreferencesInput, NotificationSettingsView,
-    NotificationTargetReader, NotificationTargetWriter, PendingItemStatusFilter, PendingItemView,
-    PushSender, PushSubscriptionInput, SessionView, SystemClock, UpcomingItemView,
+    action_states, calendar, contracts, events, notifications, pending_items, upcoming,
+    ApplicationError, BatchActionStateInput, CalendarItemView, ContractInput,
+    ContractOccurrenceDetailView, ContractOverviewView, DispatchReport, EventInput,
+    NotificationJob, NotificationPreferencesInput, NotificationSettingsView,
+    PendingItemStatusFilter, PendingItemView, PushSender, PushSubscriptionInput, SessionView,
+    SystemClock, UpcomingItemView,
 };
 use cylenclar_domain::{
     ContractId, ContractOccurrence, ContractOccurrenceId, EventActionState, EventId,
     OccurrenceActionState,
 };
-use cylenclar_infrastructure::RepositoryKind;
+use cylenclar_infrastructure::D1Repository;
 use js_sys::Uint8Array;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use web_push_native::{jwt_simple::algorithms::ES256KeyPair, Auth as WebPushAuth, WebPushBuilder};
@@ -222,7 +221,21 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
         );
     };
 
-    let repository = RepositoryKind::from_env(&env);
+    let repository = match env.d1("DB") {
+        Ok(db) => D1Repository::new(db),
+        Err(error) => {
+            console_error!("D1 binding unavailable: {error}");
+            return with_cors(
+                json_with_status(
+                    &ErrorResponse {
+                        error: "database unavailable",
+                    },
+                    503,
+                )?,
+                allowed_origin,
+            );
+        }
+    };
     let clock = SystemClock;
 
     match route_request(&env, &mut req, &repository, &clock, owner_id).await {
@@ -294,7 +307,14 @@ async fn queue(
     _ctx: Context,
 ) -> Result<()> {
     let sender = WorkerPushSender::from_env(&env);
-    let repository = RepositoryKind::from_env(&env);
+    let repository = match env.d1("DB") {
+        Ok(db) => D1Repository::new(db),
+        Err(error) => {
+            console_error!("D1 binding unavailable: {error}");
+            message_batch.retry_all();
+            return Ok(());
+        }
+    };
     let clock = SystemClock;
     let messages = match message_batch.messages() {
         Ok(messages) => messages,
@@ -351,7 +371,7 @@ fn vapid_public_key(pem: &str) -> Option<String> {
 async fn route_request(
     env: &Env,
     req: &mut Request,
-    repository: &RepositoryKind,
+    repository: &D1Repository,
     clock: &SystemClock,
     owner_id: cylenclar_domain::UserId,
 ) -> std::result::Result<Response, ApplicationError> {
@@ -523,9 +543,9 @@ async fn route_request(
 }
 
 async fn run_scheduled(env: Env) -> Result<()> {
-    let repository = RepositoryKind::from_env(&env);
+    let repository = D1Repository::new(env.d1("DB")?);
     let clock = SystemClock;
-    let (auto_complete_report, jobs) = claim_scheduled_jobs(&repository, &clock)
+    let (auto_complete_report, jobs) = notifications::claim_scheduled_jobs(&repository, &clock)
         .await
         .map_err(worker_error)?;
     if auto_complete_report.completed_events > 0 || auto_complete_report.completed_occurrences > 0 {
@@ -558,25 +578,6 @@ async fn run_scheduled(env: Env) -> Result<()> {
             Ok(())
         }
     }
-}
-
-async fn claim_scheduled_jobs<R, C>(
-    repository: &R,
-    clock: &C,
-) -> std::result::Result<(auto_complete::AutoCompleteReport, Vec<NotificationJob>), ApplicationError>
-where
-    R: AutoCompleteReader
-        + EventReader
-        + EventWriter
-        + ContractOccurrenceReader
-        + ContractOccurrenceWriter
-        + NotificationTargetReader
-        + NotificationTargetWriter,
-    C: Clock,
-{
-    let auto_complete_report = auto_complete::run(repository, clock).await?;
-    let jobs = notifications::claim_due(repository, clock, 100).await?;
-    Ok((auto_complete_report, jobs))
 }
 
 fn normalized_segments(path: &str) -> Vec<&str> {
@@ -737,56 +738,11 @@ mod tests {
     }
 
     use super::{
-        claim_scheduled_jobs, configured_allowed_origins, invalid_query_parameters_error,
-        invalid_request_body_error, resolve_allowed_origin,
+        configured_allowed_origins, invalid_query_parameters_error, invalid_request_body_error,
+        resolve_allowed_origin,
     };
-    use cylenclar_application::{
-        ApplicationError, Clock, EventReader, EventWriter, NotificationTargetReader,
-        NotificationTargetWriter,
-    };
-    use cylenclar_domain::{
-        EventActionState, EventKind, LocalDateTime, NotificationPreferences, NotificationSourceId,
-        OrdinaryEvent, TimezoneId, UserId, UtcDateTime,
-    };
-    use cylenclar_infrastructure::SharedMemoryRepository;
+    use cylenclar_application::ApplicationError;
     use worker::Error;
-
-    #[derive(Clone, Copy)]
-    struct FixedClock {
-        now: UtcDateTime,
-    }
-
-    impl Clock for FixedClock {
-        fn now(&self) -> UtcDateTime {
-            self.now
-        }
-    }
-
-    fn fixed_clock(now: &str) -> FixedClock {
-        FixedClock {
-            now: UtcDateTime::parse(now).unwrap(),
-        }
-    }
-
-    fn sample_event(
-        owner_id: UserId,
-        title: &str,
-        local_at: &str,
-        now: UtcDateTime,
-    ) -> OrdinaryEvent {
-        OrdinaryEvent::new(
-            owner_id,
-            title,
-            None,
-            EventKind::Deadline,
-            LocalDateTime::parse(local_at).unwrap(),
-            TimezoneId::parse("Asia/Tokyo").unwrap(),
-            Some(24 * 60), // 24 hours before
-            now,
-        )
-        .unwrap()
-    }
-
     #[test]
     fn configured_allowed_origins_returns_empty_when_env_is_missing() {
         assert!(configured_allowed_origins(None).is_empty());
@@ -841,110 +797,6 @@ mod tests {
             ApplicationError::InvalidInput {
                 message: "invalid query parameters",
             }
-        );
-    }
-
-    #[tokio::test]
-    async fn claim_scheduled_jobs_auto_completes_expired_events_before_claiming_notifications() {
-        let repository = SharedMemoryRepository::default();
-        let creation_clock = fixed_clock("2026-03-05T00:00:00Z");
-        let run_clock = fixed_clock("2026-03-10T00:00:00Z");
-        let owner_id = UserId::new();
-        let event = sample_event(
-            owner_id,
-            "Expired",
-            "2026-03-08T09:00:00",
-            creation_clock.now(),
-        );
-        let target = event
-            .notification_target(
-                &NotificationPreferences::default_for(owner_id),
-                creation_clock.now(),
-            )
-            .unwrap()
-            .unwrap();
-        EventWriter::save_event(&repository, &event).await.unwrap();
-        NotificationTargetWriter::replace_notification_targets(
-            &repository,
-            owner_id,
-            NotificationSourceId::OrdinaryEvent(event.id),
-            vec![target],
-        )
-        .await
-        .unwrap();
-
-        let due_targets = NotificationTargetReader::list_due_notification_targets(
-            &repository,
-            run_clock.now(),
-            100,
-        )
-        .await
-        .unwrap();
-        assert_eq!(due_targets.len(), 1);
-
-        let (report, jobs) = claim_scheduled_jobs(&repository, &run_clock).await.unwrap();
-
-        assert_eq!(report.completed_events, 1);
-        assert!(jobs.is_empty());
-        assert_eq!(
-            EventReader::get_event(&repository, owner_id, event.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .action_state,
-            EventActionState::Completed
-        );
-    }
-
-    #[tokio::test]
-    async fn claim_scheduled_jobs_keeps_due_notifications_for_future_events() {
-        let repository = SharedMemoryRepository::default();
-        let creation_clock = fixed_clock("2026-03-05T00:00:00Z");
-        let run_clock = fixed_clock("2026-03-10T00:00:00Z");
-        let owner_id = UserId::new();
-        let event = sample_event(
-            owner_id,
-            "Upcoming",
-            "2026-03-11T09:00:00",
-            creation_clock.now(),
-        );
-        let target = event
-            .notification_target(
-                &NotificationPreferences::default_for(owner_id),
-                creation_clock.now(),
-            )
-            .unwrap()
-            .unwrap();
-        EventWriter::save_event(&repository, &event).await.unwrap();
-        NotificationTargetWriter::replace_notification_targets(
-            &repository,
-            owner_id,
-            NotificationSourceId::OrdinaryEvent(event.id),
-            vec![target],
-        )
-        .await
-        .unwrap();
-
-        let due_targets = NotificationTargetReader::list_due_notification_targets(
-            &repository,
-            run_clock.now(),
-            100,
-        )
-        .await
-        .unwrap();
-        assert_eq!(due_targets.len(), 1);
-
-        let (report, jobs) = claim_scheduled_jobs(&repository, &run_clock).await.unwrap();
-
-        assert_eq!(report.completed_events, 0);
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(
-            EventReader::get_event(&repository, owner_id, event.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .action_state,
-            EventActionState::Pending
         );
     }
 }
