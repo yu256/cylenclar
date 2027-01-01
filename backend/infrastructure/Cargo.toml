@@ -8,9 +8,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-async-trait = "0.1.89"
+async-trait.workspace = true
 cylenclar-application = { path = "../application" }
 cylenclar-domain = { path = "../domain" }
-serde = { version = "1.0.228", features = ["derive"] }
-simd-json = "0.14"
-worker = { version = "0.7", features = ["d1"] }
+serde.workspace = true
+simd-json.workspace = true
+worker.workspace = true

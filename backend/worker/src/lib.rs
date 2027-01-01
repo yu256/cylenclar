@@ -646,10 +646,8 @@ fn decode_p256dh(value: &str) -> std::result::Result<web_push_native::p256::Publ
 
 fn decode_auth_secret(value: &str) -> std::result::Result<WebPushAuth, String> {
     let bytes = decode_base64_url(value)?;
-    if bytes.len() != 16 {
-        return Err("push auth secret must decode to 16 bytes".to_owned());
-    }
-    Ok(WebPushAuth::clone_from_slice(&bytes))
+    WebPushAuth::try_from(bytes.as_slice())
+        .map_err(|_| "push auth secret must decode to 16 bytes".to_owned())
 }
 
 fn decode_base64_url(value: &str) -> std::result::Result<Vec<u8>, String> {

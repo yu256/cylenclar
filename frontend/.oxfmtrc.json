@@ -1,0 +1,3 @@
+{
+  "ignorePatterns": ["src/shared/data/holidays.generated.json", "dist/**", ".wrangler/**"]
+}

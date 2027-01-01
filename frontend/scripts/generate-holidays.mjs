@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const countries = ["JP", "KR", "SG", "GB", "FR", "US"];
 const startYear = 2020;
-const endYear = 2040;
+const endYear = 2050;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const outPath = resolve(__dirname, "../src/shared/data/holidays.generated.json");
@@ -16,13 +16,19 @@ const result = {};
 for (const country of countries) {
   const hd = new Holidays(country);
   const countryHolidays = {};
+  const [zone] = hd.getTimezones();
 
   for (let year = startYear; year <= endYear; year++) {
     const holidays = hd.getHolidays(year);
     for (const h of holidays) {
       if (h.type !== "public") continue;
-      const dateKey = h.date.slice(0, 10);
-      countryHolidays[dateKey] = h.name;
+      const end = h.end.toTemporalInstant().toZonedDateTimeISO(zone).toPlainDate();
+      let day = Temporal.PlainDate.from(h.date.slice(0, 10));
+      // Some holidays end before midnight on their named date, so that date always counts.
+      do {
+        countryHolidays[day.toString()] = h.name;
+        day = day.add({ days: 1 });
+      } while (Temporal.PlainDate.compare(day, end) < 0);
     }
   }
 

@@ -9,7 +9,7 @@ import {
   saveNotificationPreferences,
   type NotificationPageData,
 } from "../api/notifications-api";
-import { ensureAppServiceWorkerRegistration } from "../../pwa";
+import { ensureAppServiceWorkerRegistration } from "@/features/pwa";
 import { Alert, AlertDescription, AlertTitle } from "@/shared/ui/alert";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
