@@ -1,29 +1,28 @@
 # Cylenclar
 
-サブスクや契約の「うっかり課金」を防ぐカレンダーアプリ。
+Cylenclar は、サブスクリプションの請求日や解約期限を、普段の予定と一緒に管理できるカレンダーアプリです。自分の Cloudflare アカウントにデプロイして使えます。
 
-サブスクを登録するだけで、無料トライアルの終了日・次の請求日・解約締切といった日付がカレンダーに自動で並びます。ふだんの予定も一緒に管理できるので、「気づいたら課金されていた」をなくせます。
+## 主な機能
 
-Cloudflare の無料枠だけで運用でき、データは自分の D1 データベースに閉じます。
+- 契約内容から無料トライアルの終了日、請求日、更新日、解約期限を計算してカレンダーに表示
+- 未対応の予定や契約を一覧で確認し、まとめて完了に変更
+- 予定の開始時刻や契約の期限に合わせて Web Push で通知
+- 表示中のタイムゾーンに応じて、日本、韓国、シンガポール、英国、フランス、米国の祝日を表示
+- PWA としてホーム画面に追加して起動
 
-<!-- ## Screenshots -->
+## 開発環境
 
-<!-- TODO: add screenshots -->
+### 前提条件
 
-## Features
+Node.js 26、pnpm 12、[rustup](https://rustup.rs/) を用意します。Rust は `backend/rust-toolchain.toml` で指定した stable を使います。以下のコマンドはリポジトリのルートで Bash から実行します。
 
-- **契約マイルストーンの自動算出** — サブスクや契約を登録すると、請求・更新・解約締切などの日付を自動で導出
-- **統合カレンダー** — 導出された日付と通常の予定をひとつのカレンダーで俯瞰
-- **要対応アイテム** — 解約締切が迫っている契約など、アクションが必要な項目を一覧で通知
-- **Web Push リマインド** — 任意のタイミング（分単位）で期限前に通知
-- **PWA 対応** — モバイルにインストールしてネイティブアプリのように使える
-- **日本の祝日表示**
+テストと静的検査だけを実行する場合は、[検証手順](#テストと静的検査)に進んでください。
 
-## ローカルで起動する
+### ローカルで起動する
 
-Node.js 26、pnpm 12、[rustup](https://rustup.rs/) を用意します。初回は pnpm が Cargo で `worker-build` をコンパイルします。Linux ではビルドツール、pkg-config、OpenSSL の開発用パッケージも必要です。
+初回は pnpm が Cargo で `worker-build` をコンパイルします。Linux ではビルドツール、pkg-config、OpenSSL の開発用パッケージも必要です。
 
-リポジトリのルートで次を実行します。以下の UUID はローカル専用です。
+以下の UUID はローカル開発用です。**D1 の操作で `--local` を省くと、リモートのデータベースが対象になります。**
 
 ```bash
 pnpm install --frozen-lockfile
@@ -33,49 +32,111 @@ pnpm --dir backend/worker exec cf d1 migrations apply "$CYLENCLAR_D1_ID" --local
 pnpm dev
 ```
 
-Worker のビルドが終わったら http://localhost:5173 を開きます。Rust の変更を反映するには `pnpm dev` を再起動してください。
+Worker が起動したら http://localhost:5173 を開きます。Rust の変更を反映するには `pnpm dev` を再起動します。
 
-- Vite は `/api` 宛ての通信を `http://127.0.0.1:8787` に転送します。開発用の利用者 ID を付けるのは、転送先を `VITE_API_PROXY_TARGET` で変更していない場合だけです。
-- ローカル D1 は `backend/worker/.cloudflare/state` に保存されます。Wrangler の `.wrangler` にあるデータは自動で移行されません。**ローカルでマイグレーションを実行するときは必ず `--local` を指定してください。**
+- 新しいシェルでは、上の 2 つの `export` を実行してから `pnpm dev` を起動します。ローカル D1 のデータは `backend/worker/.cloudflare/state` に保存されます。
+- Vite は `/api` 宛てのリクエストに開発用の利用者 ID を付けて `http://127.0.0.1:8787` に転送します。`VITE_API_PROXY_TARGET` を設定した場合、Vite は開発用の利用者 ID を付けません。
 
-## 開発と検証
+### テストと静的検査
 
-| コマンド | 内容 |
-|---|---|
-| `pnpm fmt` | Oxfmt と rustfmt で整形 |
-| `pnpm check` | Oxlint で型と lint を検査し、Clippy を実行 |
-| `pnpm test` | Vitest と Rust のテストを実行 |
-| `pnpm verify` | CI と同じ順に整形の確認、静的検査、テストを実行 |
-| `pnpm build` | Pages と Worker の配信用ファイルを生成 |
-| `pnpm --dir frontend generate:holidays` | 2020〜2050 年の祝日データを再生成 |
-
-検証だけなら、最初のインストールを次の手順に置き換えると、Worker 用の CLI のコンパイルを省けます。D1 の設定も不要です。
+CI と同じ検証には、フロントエンドの依存関係と Rust の開発環境があれば十分です。次の手順では `worker-build` のコンパイルを省けます。D1 の設定も不要です。
 
 ```bash
 pnpm --filter ./frontend install --frozen-lockfile --ignore-scripts
 pnpm verify
 ```
 
-依存関係の更新時は、公開から 7 日以上経過したバージョンを選びます。Cargo のコマンドは `backend/.cargo/config.toml` が読み込まれるよう、`backend` 以下で実行してください。
+依存関係をすべてインストール済みなら、`pnpm verify` だけで検証できます。
 
-## Cloudflare にデプロイする
+### 開発用コマンド
 
-### 初期設定
+| コマンド | 内容 |
+|---|---|
+| `pnpm fmt` | Oxfmt と rustfmt で整形 |
+| `pnpm fmt:check` | ファイルを変更せずに整形を確認 |
+| `pnpm check` | Oxlint で型検査と lint を実行し、Clippy で Rust のコードを検査 |
+| `pnpm test` | Vitest と Rust のテストを実行 |
+| `pnpm verify` | `fmt:check`、`check`、`test` を順に実行 |
+| `pnpm build` | Pages と Worker の配信用ファイルを生成（`pnpm install --frozen-lockfile` と `CYLENCLAR_D1_ID` の設定が必要） |
+| `pnpm --dir frontend generate:holidays` | 2020〜2050 年の祝日データを再生成 |
 
-Cloudflare にログインし、新規環境の場合だけ D1 と Queue を作成します。
+依存関係を更新するときは、公開から 7 日以上経過したバージョンを選びます。Cargo のコマンドは `backend/.cargo/config.toml` が読み込まれるよう、`backend` 以下で実行してください。
+
+## デプロイ
+
+Cloudflare Pages でフロントエンドを配信し、非公開の Worker `cylenclar-api` で API を提供します。予定と契約は D1 に保存し、通知の配信には Cloudflare Queues を使います。
+
+[開発環境の前提条件](#前提条件)を満たしたうえで、依存関係をすべてインストールし、cf CLI と Wrangler で同じ Cloudflare アカウントにログインします。
 
 ```bash
-pnpm --dir backend/worker exec cf d1 create --name cylenclar-db
-pnpm --dir backend/worker exec cf queues create --queue-name cylenclar-notifications
+pnpm install --frozen-lockfile
+backend/worker/node_modules/.bin/cf auth login
+pnpm --dir frontend exec wrangler login
 ```
 
-- 既存環境では、旧 `backend/worker/wrangler.toml` の `database_id` を `CYLENCLAR_D1_ID` に設定します。新規環境では作成した D1 の UUID を使います。
-- [Cloudflare Access](https://one.dash.cloudflare.com) で Pages のドメインを保護し、Pages Functions に `CLOUDFLARE_ACCESS_DOMAIN`（`https://<team>.cloudflareaccess.com`）と `CLOUDFLARE_ACCESS_AUD`（アプリケーションの Audience タグ）を設定します。Pages Functions は JWT を検証し、利用者の `sub` を `x-authenticated-user-id` としてサービスバインディング `API` 経由で非公開の Worker に渡します。
-- Web Push を使う場合は VAPID 鍵ペアを用意します。`frontend/.env.production.example` を `frontend/.env.production` にコピーし、公開鍵を `VITE_VAPID_PUBLIC_KEY` に設定します。Worker のシークレットに `VAPID_PRIVATE_KEY_PEM`（PEM 形式の秘密鍵）と `VAPID_SUBJECT`（mailto URI またはアプリの URL）を登録します。
+設定済みの環境を更新する場合は、[本番環境への反映](#本番環境への反映)に進んでください。
 
-### ビルドと配信
+### 初回のセットアップ
 
-本番の D1 の UUID を設定してから、Worker の配信内容を確認します。
+D1、Queue、Pages プロジェクトを作成します。Worker の設定は D1 の UUID を必要とするため、作成時はリポジトリのルートから cf CLI を実行します。
+
+```bash
+backend/worker/node_modules/.bin/cf d1 create --name cylenclar-db
+backend/worker/node_modules/.bin/cf queues create --queue-name cylenclar-notifications
+pnpm --dir frontend exec wrangler pages project create cylenclar --production-branch main
+```
+
+D1 の作成結果に表示される UUID を控えてください。本番用のビルドとマイグレーションで使います。
+
+### Cloudflare Access の設定
+
+[Cloudflare Access](https://one.dash.cloudflare.com) で Pages の配信ドメインを保護し、利用を許可するユーザーを指定します。Pages プロジェクトの本番環境に次の環境変数を設定します。
+
+| 環境変数 | 値 |
+|---|---|
+| `CLOUDFLARE_ACCESS_DOMAIN` | チームのドメイン（`https://<team>.cloudflareaccess.com`） |
+| `CLOUDFLARE_ACCESS_AUD` | Access アプリケーションの Audience タグ |
+
+Pages Functions が Access の JWT を検証し、利用者の `sub` を `x-authenticated-user-id` ヘッダーに設定して、サービスバインディング `API` 経由で Worker に転送します。
+
+### Web Push の設定（任意）
+
+VAPID 鍵ペアがない場合だけ、次のコマンドで生成します。秘密鍵はホームディレクトリの `cylenclar-vapid.pem` に保存します。同名のファイルがある場合は上書きせずに終了します。
+
+```bash
+node --input-type=module <<'JS'
+import { generateKeyPairSync } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+writeFileSync(join(homedir(), "cylenclar-vapid.pem"),
+  privateKey.export({ type: "pkcs8", format: "pem" }), { flag: "wx", mode: 0o600 });
+const { x, y } = publicKey.export({ format: "jwk" });
+const point = Buffer.concat([Buffer.of(4), Buffer.from(x, "base64url"), Buffer.from(y, "base64url")]);
+console.log("VITE_VAPID_PUBLIC_KEY=" + point.toString("base64url"));
+JS
+```
+
+ビルド前に、出力された `VITE_VAPID_PUBLIC_KEY=...` の行を `frontend/.env.production` に保存します。公開鍵は非圧縮の P-256 公開鍵を Base64URL で表したものです。**秘密鍵はフロントエンドに含めないでください。**
+
+Worker の初回デプロイ後に、Cloudflare のダッシュボードで `cylenclar-api` に次のシークレットを登録します。
+
+| シークレット | 値 |
+|---|---|
+| `VAPID_PRIVATE_KEY_PEM` | 秘密鍵ファイルの内容全体（PKCS#8 形式の PEM） |
+| `VAPID_SUBJECT` | 連絡先の `mailto:` URI またはアプリの URL |
+
+設定後にアプリの「通知設定」で「ブラウザを登録」を選び、通知を許可します。
+
+### 本番環境への反映
+
+Pages の本番ブランチを確認し、配信するコミットをチェックアウトします。`--branch` は Pages の配信先を指定します。ビルドに使うコードは切り替わりません。
+
+以下は本番ブランチが `main` の場合の例です。既存のプロジェクトで別のブランチを指定している場合は、`--branch` の値を合わせてください。
+
+本番の D1 の UUID を設定し、配信用ファイルを生成します。ドライランの出力で Worker に割り当てた D1 と Queue の名前が `cylenclar-db` と `cylenclar-notifications` になっていることを確認します。
 
 ```bash
 export CYLENCLAR_D1_ID='<本番の D1 の UUID>'
@@ -83,14 +144,14 @@ pnpm build
 pnpm --dir backend/worker exec cf deploy --prebuilt --dry-run
 ```
 
-以下は本番を変更します。`backend/worker/migrations/` の未適用の SQL、Worker、Pages の順に反映します。Pages の配信と、cf CLI が内部で呼び出す Worker のビルドには Wrangler を使います。
+**以下のコマンドは本番環境を変更します。** D1 に未適用のマイグレーションを適用し、Worker、Pages の順にデプロイします。
 
 ```bash
 pnpm --dir backend/worker exec cf d1 migrations apply "$CYLENCLAR_D1_ID" &&
   pnpm --dir backend/worker exec cf deploy --prebuilt &&
-  pnpm --dir frontend exec wrangler pages deploy dist --project-name cylenclar
+  pnpm --dir frontend exec wrangler pages deploy dist --project-name cylenclar --branch main
 ```
 
-## License
+## ライセンス
 
 [MIT](LICENSE)
