@@ -5,8 +5,7 @@ use crate::{
 };
 use chrono::{Datelike, Duration, Timelike};
 use serde::{Deserialize, Serialize};
-use std::fmt;
-use std::str::FromStr;
+use std::{fmt, str::FromStr};
 
 const MAX_NOTIFICATION_MINUTES: u32 = 43200;
 

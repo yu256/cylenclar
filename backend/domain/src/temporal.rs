@@ -1,10 +1,8 @@
-use crate::error::RangeField;
-use crate::DomainError;
+use crate::{error::RangeField, DomainError};
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
-use std::fmt;
-use std::str::FromStr;
+use std::{fmt, str::FromStr};
 
 const LOCAL_DATE_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
 const LOCAL_DATE_FORMAT: &str = "%Y-%m-%d";

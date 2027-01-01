@@ -18,8 +18,10 @@ use cylenclar_domain::{
     OccurrenceKind, OrdinaryEvent, ProjectionState, PushSubscription, PushSubscriptionId,
     RecurrenceRule, RecurrenceUnit, SourceType, TimezoneId, Title, UserId, UtcDateTime,
 };
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+};
 
 #[derive(Clone, Copy)]
 struct FixedClock {

@@ -1,11 +1,13 @@
 use crate::{
-    support::build_notification_message, support::load_notification_preferences,
-    support::refresh_event_notification_targets, ApplicationError, Clock, ContractOccurrenceReader,
-    ContractOccurrenceWriter, ContractRecordReader, DispatchReport, EventReader,
-    NotificationDispatchWriter, NotificationJob, NotificationPreferencesInput,
-    NotificationPreferencesReader, NotificationPreferencesWriter, NotificationSettingsView,
-    NotificationTargetReader, NotificationTargetWriter, PushSender, PushSubscriptionInput,
-    PushSubscriptionReader, PushSubscriptionWriter,
+    support::{
+        build_notification_message, load_notification_preferences,
+        refresh_event_notification_targets,
+    },
+    ApplicationError, Clock, ContractOccurrenceReader, ContractOccurrenceWriter,
+    ContractRecordReader, DispatchReport, EventReader, NotificationDispatchWriter, NotificationJob,
+    NotificationPreferencesInput, NotificationPreferencesReader, NotificationPreferencesWriter,
+    NotificationSettingsView, NotificationTargetReader, NotificationTargetWriter, PushSender,
+    PushSubscriptionInput, PushSubscriptionReader, PushSubscriptionWriter,
 };
 use chrono::Duration;
 use cylenclar_domain::{
