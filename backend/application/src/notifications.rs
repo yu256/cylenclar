@@ -4,9 +4,8 @@ use crate::{
         build_notification_message, load_notification_preferences,
         refresh_event_notification_targets,
     },
-    ApplicationError, AutoCompleteReader, Clock, ContractOccurrenceReader,
-    ContractOccurrenceWriter, ContractRecordReader, DispatchReport, EventReader, EventWriter,
-    NotificationDispatchWriter, NotificationJob, NotificationPreferencesInput,
+    ApplicationError, AutoCompleteReader, Clock, ContractRecordReader, DispatchReport, EventReader,
+    EventWriter, NotificationDispatchWriter, NotificationJob, NotificationPreferencesInput,
     NotificationPreferencesReader, NotificationPreferencesWriter, NotificationSettingsView,
     NotificationTargetReader, NotificationTargetWriter, PushSender, PushSubscriptionInput,
     PushSubscriptionReader, PushSubscriptionWriter,
@@ -47,39 +46,22 @@ where
     R: NotificationPreferencesReader
         + NotificationPreferencesWriter
         + EventReader
-        + ContractRecordReader
-        + ContractOccurrenceReader
-        + ContractOccurrenceWriter
         + NotificationTargetWriter,
     C: Clock,
 {
     let now = clock.now();
     let mut preferences = load_notification_preferences(repository, clock, owner_id).await?;
+    let changed = preferences.ordinary_event_enabled != input.ordinary_event_enabled;
     preferences.update(input.ordinary_event_enabled, input.contract_enabled, now);
     repository
         .save_notification_preferences(&preferences)
         .await?;
 
-    let (all_events, all_records) = futures::join!(
-        repository.list_all_events(owner_id),
-        repository.list_contract_records(owner_id),
-    );
-
-    for event in all_events? {
-        refresh_event_notification_targets(repository, &preferences, now, &event).await?;
+    if changed {
+        for event in repository.list_all_events(owner_id).await? {
+            refresh_event_notification_targets(repository, &preferences, now, &event).await?;
+        }
     }
-
-    for record in all_records? {
-        crate::support::reproject_contract_occurrences(
-            repository,
-            &preferences,
-            now,
-            &record.contract,
-            &record.terms,
-        )
-        .await?;
-    }
-
     Ok(preferences)
 }
 
@@ -176,16 +158,34 @@ where
         + PushSubscriptionReader
         + NotificationDispatchWriter
         + EventReader
-        + ContractOccurrenceReader
-        + ContractRecordReader,
+        + ContractRecordReader
+        + crate::notices::NoticeStore,
     C: Clock,
     S: PushSender,
 {
     let now = clock.now();
-    let mut target = repository
-        .get_notification_target(target_id)
-        .await?
-        .ok_or_else(|| ApplicationError::not_found("notification_target"))?;
+    if let Some(report) = crate::notices::dispatch(repository, clock, target_id, sender).await? {
+        return Ok(report);
+    }
+    // A duplicate delivery can arrive after a contract lease was taken or an event deleted.
+    let Some(mut target) = repository.get_notification_target(target_id).await? else {
+        return Ok(DispatchReport {
+            target_id,
+            sent: 0,
+            failed: 0,
+        });
+    };
+    if !matches!(
+        target.status,
+        cylenclar_domain::NotificationStatus::Claimed
+            | cylenclar_domain::NotificationStatus::Queued
+    ) {
+        return Ok(DispatchReport {
+            target_id,
+            sent: 0,
+            failed: 0,
+        });
+    }
     let (message, subscriptions) = futures::join!(
         build_notification_message(repository, &target),
         repository.list_push_subscriptions(target.owner_id),
@@ -258,13 +258,13 @@ where
     R: AutoCompleteReader
         + EventReader
         + EventWriter
-        + ContractOccurrenceReader
-        + ContractOccurrenceWriter
+        + crate::notices::NoticeStore
         + NotificationTargetReader
         + NotificationTargetWriter,
     C: Clock,
 {
     let auto_complete_report = auto_complete::run(repository, clock).await?;
-    let jobs = claim_due(repository, clock, 100).await?;
+    let mut jobs = claim_due(repository, clock, 100).await?;
+    jobs.extend(crate::notices::refresh(repository, clock.now()).await?);
     Ok((auto_complete_report, jobs))
 }

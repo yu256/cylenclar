@@ -14,7 +14,7 @@ import {
 } from "../model/pending-item-actions";
 import {
   buildOccurrenceDisplayGroups,
-  formatOccurrenceDisplayGroupActionState,
+  money,
   formatOccurrenceDisplayGroupLabel,
   resolveOccurrenceDisplayGroupLink,
 } from "@/features/contracts";
@@ -37,7 +37,7 @@ type PendingDisplayItem = {
   source_type: PendingItem["source_type"];
   visual_kind: PendingItem["visual_kind"] | "billing_renewal";
   timezone_id: string;
-  utc_at: string;
+  time: PendingItemsPageData["items"][number]["time"];
   action_label: string;
   deep_link: string;
   display_title: string;
@@ -68,7 +68,7 @@ function buildPendingDisplayItems(items: PendingItem[]): PendingDisplayItem[] {
     getId: (item) => `${item.source_type}:${item.source_id}`,
     getContractId: (item) => item.contract_id,
     getOccurrenceKind: (item) => item.occurrence_kind,
-    getOccursAtKey: (item) => item.utc_at,
+    getOccursAtKey: (item) => (item.time.kind === "date" ? item.time.date : item.time.utc_at),
   }).map((group) => {
     const item = group.items[0];
     const occurrenceLabel = item.occurrence_kind
@@ -80,16 +80,28 @@ function buildPendingDisplayItems(items: PendingItem[]): PendingDisplayItem[] {
       source_type: item.source_type,
       visual_kind: group.kind === "billing_renewal" ? "billing_renewal" : item.visual_kind,
       timezone_id: item.timezone_id,
-      utc_at: item.utc_at,
-      action_label: formatOccurrenceDisplayGroupActionState(
-        group,
-        (current) => current.action_state,
-      ),
+      time: item.time,
+      action_label:
+        item.action_state === "completed"
+          ? "対応済み"
+          : item.action_state === "pending"
+            ? "未対応"
+            : "",
       deep_link: resolveOccurrenceDisplayGroupLink(group, {
         getContractId: (current) => current.contract_id,
         getDeepLink: (current) => current.deep_link,
       }),
-      display_title: occurrenceLabel ? `${item.title}: ${occurrenceLabel}` : item.title,
+      display_title:
+        item.title +
+        (occurrenceLabel
+          ? "　" +
+            (item.source === "settlement"
+              ? "最終精算"
+              : item.source === "once"
+                ? "単発請求"
+                : occurrenceLabel)
+          : "") +
+        (item.source ? "　" + money(item.price ?? null) : ""),
       is_overdue: item.is_overdue,
       items: group.items,
     };
@@ -98,14 +110,17 @@ function buildPendingDisplayItems(items: PendingItem[]): PendingDisplayItem[] {
 
 function groupByDate(items: PendingDisplayItem[], viewerTz: string) {
   return items.reduce<Map<string, PendingDisplayItem[]>>((map, item) => {
-    const key = utcToDateKeyInTimezone(item.utc_at, viewerTz);
+    const key =
+      item.time.kind === "date"
+        ? item.time.date
+        : utcToDateKeyInTimezone(item.time.utc_at, viewerTz);
     map.set(key, [...(map.get(key) ?? []), item]);
     return map;
   }, new Map<string, PendingDisplayItem[]>());
 }
 
 export function PendingItemsPage() {
-  const { items, days, status } = useLoaderData<PendingItemsPageData>();
+  const { issues, items, days, status } = useLoaderData<PendingItemsPageData>();
   const navigate = useNavigate();
   const location = useLocation();
   const revalidator = useRevalidator();
@@ -186,7 +201,7 @@ export function PendingItemsPage() {
 
     try {
       const input = buildBatchActionStateInput(selectedItems);
-      if (input.events.length === 0 && input.occurrences.length === 0) {
+      if (input.events.length === 0) {
         setMessage("更新対象の未対応アイテムはありません。");
         return;
       }
@@ -214,6 +229,9 @@ export function PendingItemsPage() {
 
   return (
     <div className="space-y-6">
+      {issues.length > 0 && (
+        <p role="alert">契約を{issues.length}件読み込めません。表示は読み込めた分です。</p>
+      )}
       <Card className="app-panel">
         <CardHeader className="px-6 py-5">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -300,7 +318,9 @@ export function PendingItemsPage() {
       {grouped.length === 0 ? (
         <Card className="app-panel">
           <CardContent className="px-6 py-6 text-sm text-muted-foreground">
-            対応が必要なアイテムはありません。
+            {issues.length
+              ? "読み込めた範囲に未対応の予定はありません。"
+              : "対応が必要な予定はありません。"}
           </CardContent>
         </Card>
       ) : (
@@ -330,20 +350,24 @@ export function PendingItemsPage() {
                   >
                     <CardContent className="flex flex-col gap-4 px-5 py-5 md:flex-row md:items-start md:justify-between">
                       <div className="flex items-start gap-4">
-                        <input
-                          type="checkbox"
-                          checked={selectedIdSet.has(item.id)}
-                          onChange={() => toggleSelection(item.id)}
-                          disabled={!isBatchCompletable(item) || isBusy}
-                          aria-label={`${item.display_title}を選択`}
-                          className="mt-1 size-4 rounded border-border/70 accent-primary"
-                        />
+                        {item.source_type === "ordinary_event" && (
+                          <input
+                            type="checkbox"
+                            checked={selectedIdSet.has(item.id)}
+                            onChange={() => toggleSelection(item.id)}
+                            disabled={!isBatchCompletable(item) || isBusy}
+                            aria-label={`${item.display_title}を選択`}
+                            className="mt-1 size-4 rounded border-border/70 accent-primary"
+                          />
+                        )}
                         <div className="space-y-2">
                           <div className="flex flex-wrap items-center gap-2">
                             <Badge variant={toneForPending(item.visual_kind, item.is_overdue)}>
                               {item.source_type === "ordinary_event" ? "予定" : "契約"}
                             </Badge>
-                            <Badge variant="outline">{item.action_label}</Badge>
+                            {item.action_label && (
+                              <Badge variant="outline">{item.action_label}</Badge>
+                            )}
                             {item.is_overdue ? (
                               <Badge variant="destructive">
                                 <AlertTriangle className="size-3" />
@@ -354,7 +378,13 @@ export function PendingItemsPage() {
                           <div className="space-y-1">
                             <div className="text-sm font-semibold">{item.display_title}</div>
                             <div className="text-xs text-muted-foreground">
-                              {formatDualTimezoneLabel(item.utc_at, item.timezone_id, viewerTz)}
+                              {item.time.kind === "date"
+                                ? item.time.date
+                                : formatDualTimezoneLabel(
+                                    item.time.utc_at,
+                                    item.timezone_id,
+                                    viewerTz,
+                                  )}
                             </div>
                           </div>
                         </div>

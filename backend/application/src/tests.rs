@@ -1,23 +1,11 @@
 use crate::{
-    action_states, auto_complete, calendar, contracts, events, notifications, pending_items,
-    upcoming, ApplicationError, AutoCompleteReader, BatchActionStateInput, BatchEventActionItem,
-    BatchOccurrenceActionItem, Clock, ContractInput, ContractOccurrenceReader,
-    ContractOccurrenceWriter, ContractRecordReader, ContractRecordWriter, ContractTermsInput,
-    EventInput, EventReader, EventWriter, NotificationDispatchWriter, NotificationPreferencesInput,
-    NotificationPreferencesReader, NotificationPreferencesWriter, NotificationTargetReader,
-    NotificationTargetWriter, PendingItemStatusFilter, PushSender, PushSubscriptionInput,
-    PushSubscriptionReader, PushSubscriptionWriter, RepositoryError,
+    calendar::Window,
+    notices::{Lease, Notice, NoticeStore},
+    *,
 };
 use async_trait::async_trait;
-use cylenclar_domain::{
-    ContractAutoSchedule, ContractBillingAnchorKind, ContractBillingCadence, ContractId,
-    ContractOccurrence, ContractOccurrenceId, ContractScheduleConfig, ContractState,
-    EventActionState, EventId, EventKind, LocalDate, LocalDateTime, NaturalKey,
-    NotificationDispatch, NotificationDispatchId, NotificationPreferences, NotificationSourceId,
-    NotificationStatus, NotificationTarget, NotificationTargetId, OccurrenceActionState,
-    OccurrenceKind, OrdinaryEvent, ProjectionState, PushSubscription, PushSubscriptionId,
-    RecurrenceRule, RecurrenceUnit, SourceType, TimezoneId, Title, UserId, UtcDateTime,
-};
+use cylenclar_domain::{subscription::ContractRecord, *};
+use serde_json::json;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -41,8 +29,7 @@ impl Clock for FixedClock {
 )]
 struct MemoryRepository {
     events: RefCell<HashMap<EventId, OrdinaryEvent>>,
-    contracts: RefCell<HashMap<ContractId, cylenclar_domain::ContractRecord>>,
-    occurrences: RefCell<HashMap<ContractOccurrenceId, ContractOccurrence>>,
+    contracts: RefCell<HashMap<ContractId, ContractRecord>>,
     preferences: RefCell<HashMap<UserId, NotificationPreferences>>,
     subscriptions: RefCell<HashMap<PushSubscriptionId, PushSubscription>>,
     targets: RefCell<HashMap<NotificationTargetId, NotificationTarget>>,
@@ -64,52 +51,6 @@ impl MemoryRepository {
 
     fn notification_target(&self, target_id: NotificationTargetId) -> Option<NotificationTarget> {
         self.targets.borrow().get(&target_id).cloned()
-    }
-
-    fn occurrence_count_for_contract(&self, contract_id: ContractId) -> usize {
-        self.occurrences
-            .borrow()
-            .values()
-            .filter(|occurrence| occurrence.contract_id == contract_id)
-            .count()
-    }
-
-    fn notification_target_count_for_occurrence_kind(
-        &self,
-        occurrence_kind: OccurrenceKind,
-    ) -> usize {
-        let targets = self.targets.borrow();
-        let occurrences = self.occurrences.borrow();
-
-        targets
-            .values()
-            .filter(|target| match target.source {
-                NotificationSourceId::ContractOccurrence(occurrence_id) => occurrences
-                    .get(&occurrence_id)
-                    .map(|occurrence| occurrence.occurrence_kind == occurrence_kind)
-                    .unwrap_or(false),
-                NotificationSourceId::OrdinaryEvent(_) => false,
-            })
-            .count()
-    }
-
-    fn active_occurrence_count_for_kind(
-        &self,
-        contract_id: ContractId,
-        occurrence_kind: OccurrenceKind,
-    ) -> usize {
-        self.occurrences
-            .borrow()
-            .values()
-            .filter(|occurrence| {
-                occurrence.contract_id == contract_id
-                    && occurrence.occurrence_kind == occurrence_kind
-                    && matches!(
-                        occurrence.projection_state,
-                        cylenclar_domain::ProjectionState::Active
-                    )
-            })
-            .count()
     }
 
     fn push_subscription(&self, subscription_id: PushSubscriptionId) -> Option<PushSubscription> {
@@ -187,226 +128,6 @@ impl EventReader for MemoryRepository {
             .filter(|event| event.owner_id == owner_id)
             .cloned()
             .collect())
-    }
-}
-
-#[async_trait(?Send)]
-impl ContractRecordWriter for MemoryRepository {
-    async fn save_contract_record(
-        &self,
-        record: &cylenclar_domain::ContractRecord,
-    ) -> Result<(), RepositoryError> {
-        self.contracts
-            .borrow_mut()
-            .insert(record.contract.id, record.clone());
-        Ok(())
-    }
-
-    async fn delete_contract(
-        &self,
-        owner_id: UserId,
-        contract_id: ContractId,
-    ) -> Result<(), RepositoryError> {
-        let should_remove = self
-            .contracts
-            .borrow()
-            .get(&contract_id)
-            .map(|record| record.contract.owner_id == owner_id)
-            .unwrap_or(false);
-        if should_remove {
-            self.contracts.borrow_mut().remove(&contract_id);
-        }
-        Ok(())
-    }
-}
-
-#[async_trait(?Send)]
-impl ContractRecordReader for MemoryRepository {
-    async fn get_contract_record(
-        &self,
-        owner_id: UserId,
-        contract_id: ContractId,
-    ) -> Result<Option<cylenclar_domain::ContractRecord>, RepositoryError> {
-        Ok(self
-            .contracts
-            .borrow()
-            .get(&contract_id)
-            .filter(|record| record.contract.owner_id == owner_id)
-            .cloned())
-    }
-
-    async fn list_contract_records(
-        &self,
-        owner_id: UserId,
-    ) -> Result<Vec<cylenclar_domain::ContractRecord>, RepositoryError> {
-        Ok(self
-            .contracts
-            .borrow()
-            .values()
-            .filter(|record| record.contract.owner_id == owner_id)
-            .cloned()
-            .collect())
-    }
-
-    async fn list_contract_titles(
-        &self,
-        owner_id: UserId,
-        contract_ids: &[ContractId],
-    ) -> Result<Vec<(ContractId, Title)>, RepositoryError> {
-        Ok(self
-            .contracts
-            .borrow()
-            .values()
-            .filter(|record| {
-                record.contract.owner_id == owner_id && contract_ids.contains(&record.contract.id)
-            })
-            .map(|record| (record.contract.id, record.contract.title.clone()))
-            .collect())
-    }
-}
-
-#[async_trait(?Send)]
-impl ContractOccurrenceWriter for MemoryRepository {
-    async fn save_occurrences(
-        &self,
-        occurrences: &[ContractOccurrence],
-    ) -> Result<(), RepositoryError> {
-        let mut store = self.occurrences.borrow_mut();
-        for occurrence in occurrences {
-            store.insert(occurrence.id, occurrence.clone());
-        }
-        Ok(())
-    }
-
-    async fn update_occurrence(
-        &self,
-        occurrence: &ContractOccurrence,
-    ) -> Result<(), RepositoryError> {
-        self.occurrences
-            .borrow_mut()
-            .insert(occurrence.id, occurrence.clone());
-        Ok(())
-    }
-
-    async fn delete_occurrences_for_contract(
-        &self,
-        owner_id: UserId,
-        contract_id: ContractId,
-    ) -> Result<(), RepositoryError> {
-        self.occurrences.borrow_mut().retain(|_, occurrence| {
-            !(occurrence.owner_id == owner_id && occurrence.contract_id == contract_id)
-        });
-        Ok(())
-    }
-
-    async fn invalidate_missing_occurrences(
-        &self,
-        owner_id: UserId,
-        contract_id: ContractId,
-        retain_natural_keys: &[NaturalKey],
-        cutoff_at: LocalDateTime,
-        now: UtcDateTime,
-    ) -> Result<(), RepositoryError> {
-        let mut store = self.occurrences.borrow_mut();
-        for occurrence in store.values_mut() {
-            if occurrence.owner_id == owner_id
-                && occurrence.contract_id == contract_id
-                && occurrence.occurs_local_at >= cutoff_at
-                && !retain_natural_keys.contains(&occurrence.natural_key)
-            {
-                occurrence.invalidate(now);
-            }
-        }
-        Ok(())
-    }
-
-    async fn invalidate_stale_occurrences(
-        &self,
-        owner_id: UserId,
-        contract_id: ContractId,
-        current_terms_version: u32,
-        now: UtcDateTime,
-    ) -> Result<(), RepositoryError> {
-        let mut store = self.occurrences.borrow_mut();
-        for occurrence in store.values_mut() {
-            if occurrence.owner_id == owner_id
-                && occurrence.contract_id == contract_id
-                && occurrence.terms_version < current_terms_version
-                && matches!(occurrence.projection_state, ProjectionState::Active)
-                && occurrence.action_state.is_pending()
-            {
-                occurrence.invalidate(now);
-            }
-        }
-        Ok(())
-    }
-}
-
-#[async_trait(?Send)]
-impl ContractOccurrenceReader for MemoryRepository {
-    async fn list_occurrences_for_contract(
-        &self,
-        owner_id: UserId,
-        contract_id: ContractId,
-    ) -> Result<Vec<ContractOccurrence>, RepositoryError> {
-        Ok(self
-            .occurrences
-            .borrow()
-            .values()
-            .filter(|occurrence| {
-                occurrence.owner_id == owner_id && occurrence.contract_id == contract_id
-            })
-            .cloned()
-            .collect())
-    }
-
-    async fn list_occurrences_in_range(
-        &self,
-        owner_id: UserId,
-        from: LocalDateTime,
-        to: LocalDateTime,
-    ) -> Result<Vec<ContractOccurrence>, RepositoryError> {
-        Ok(self
-            .occurrences
-            .borrow()
-            .values()
-            .filter(|occurrence| {
-                occurrence.owner_id == owner_id
-                    && occurrence.occurs_local_at >= from
-                    && occurrence.occurs_local_at <= to
-                    && matches!(occurrence.projection_state, ProjectionState::Active)
-            })
-            .cloned()
-            .collect())
-    }
-
-    async fn list_all_occurrences(
-        &self,
-        owner_id: UserId,
-    ) -> Result<Vec<ContractOccurrence>, RepositoryError> {
-        Ok(self
-            .occurrences
-            .borrow()
-            .values()
-            .filter(|occurrence| {
-                occurrence.owner_id == owner_id
-                    && matches!(occurrence.projection_state, ProjectionState::Active)
-            })
-            .cloned()
-            .collect())
-    }
-
-    async fn get_occurrence(
-        &self,
-        owner_id: UserId,
-        occurrence_id: ContractOccurrenceId,
-    ) -> Result<Option<ContractOccurrence>, RepositoryError> {
-        Ok(self
-            .occurrences
-            .borrow()
-            .get(&occurrence_id)
-            .filter(|occurrence| occurrence.owner_id == owner_id)
-            .cloned())
     }
 }
 
@@ -526,21 +247,6 @@ impl NotificationTargetWriter for MemoryRepository {
         Ok(())
     }
 
-    async fn replace_notification_targets_batch(
-        &self,
-        owner_id: UserId,
-        replacements: &[(NotificationSourceId, Vec<NotificationTarget>)],
-    ) -> Result<(), RepositoryError> {
-        let mut store = self.targets.borrow_mut();
-        for (source, targets) in replacements {
-            store.retain(|_, target| !(target.owner_id == owner_id && target.source == *source));
-            for target in targets {
-                store.insert(target.id, target.clone());
-            }
-        }
-        Ok(())
-    }
-
     async fn save_notification_target(
         &self,
         target: &NotificationTarget,
@@ -586,26 +292,6 @@ impl AutoCompleteReader for MemoryRepository {
             .values()
             .filter(|e| e.action_state == EventActionState::Pending && e.local_at < cutoff)
             .map(|e| e.owner_id)
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        Ok(owners)
-    }
-
-    async fn list_owners_with_pending_expired_occurrences(
-        &self,
-        cutoff: LocalDateTime,
-    ) -> Result<Vec<UserId>, RepositoryError> {
-        let owners: Vec<UserId> = self
-            .occurrences
-            .borrow()
-            .values()
-            .filter(|o| {
-                matches!(o.projection_state, ProjectionState::Active)
-                    && o.action_state == OccurrenceActionState::Pending
-                    && o.occurs_local_at < cutoff
-            })
-            .map(|o| o.owner_id)
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
@@ -671,103 +357,9 @@ impl PushSender for FailingSender {
     }
 }
 
-fn contract_input() -> ContractInput {
-    ContractInput {
-        title: "Streaming".to_owned(),
-        notes: None,
-        state: ContractState::Trial,
-        pricing_schedule: Some(cylenclar_domain::PricingSchedule {
-            limited: vec![],
-            ongoing: cylenclar_domain::Money {
-                amount: cylenclar_domain::Amount::parse(cylenclar_domain::Trimmed("9.99".into()))
-                    .unwrap(),
-                currency: cylenclar_domain::CurrencyCode::Usd,
-            },
-        }),
-        terms: ContractTermsInput {
-            timezone_id: TimezoneId::parse("Asia/Tokyo").unwrap(),
-            service_start_at: LocalDate::parse("2026-03-01").unwrap(),
-            free_trial_end_at: Some(LocalDate::parse("2026-03-14").unwrap()),
-            first_charge_at: Some(LocalDate::parse("2026-03-15").unwrap()),
-            auto_schedule: None,
-            billing_rule: Some(
-                RecurrenceRule::new(
-                    1,
-                    RecurrenceUnit::Months,
-                    LocalDate::parse("2026-03-15").unwrap(),
-                )
-                .unwrap(),
-            ),
-            renewal_rule: None,
-            cancellation_deadline_at: Some(LocalDateTime::parse("2026-03-12T09:00:00").unwrap()),
-            cancellation_deadline_hours_before: None,
-            cancellation_deadline_target_month: None,
-            cancellation_deadline_anchor: None,
-            cancellation_scheduled_at: None,
-            service_end_at: None,
-        },
-    }
-}
-
-fn auto_contract_input(
-    cadence: ContractBillingCadence,
-    anchor_kind: ContractBillingAnchorKind,
-) -> ContractInput {
-    ContractInput {
-        title: "Streaming".to_owned(),
-        notes: None,
-        state: ContractState::Active,
-        pricing_schedule: Some(cylenclar_domain::PricingSchedule {
-            limited: vec![],
-            ongoing: cylenclar_domain::Money {
-                amount: cylenclar_domain::Amount::parse(cylenclar_domain::Trimmed("9.99".into()))
-                    .unwrap(),
-                currency: cylenclar_domain::CurrencyCode::Usd,
-            },
-        }),
-        terms: ContractTermsInput {
-            timezone_id: TimezoneId::parse("Asia/Tokyo").unwrap(),
-            service_start_at: LocalDate::parse("2026-01-10").unwrap(),
-            free_trial_end_at: None,
-            first_charge_at: None,
-            auto_schedule: Some(ContractAutoSchedule {
-                cadence,
-                anchor_kind,
-            }),
-            billing_rule: None,
-            renewal_rule: None,
-            cancellation_deadline_at: None,
-            cancellation_deadline_hours_before: None,
-            cancellation_deadline_target_month: None,
-            cancellation_deadline_anchor: None,
-            cancellation_scheduled_at: None,
-            service_end_at: None,
-        },
-    }
-}
-
 fn fixed_clock(now: &str) -> FixedClock {
     FixedClock {
         now: UtcDateTime::parse(now).unwrap(),
-    }
-}
-
-fn mark_past_occurrences_as_paid(
-    repository: &MemoryRepository,
-    contract_id: ContractId,
-    clock: &FixedClock,
-) {
-    let now_local = LocalDateTime::from_utc(clock.now(), &TimezoneId::parse("Asia/Tokyo").unwrap());
-    let mut store = repository.occurrences.borrow_mut();
-    for occurrence in store.values_mut() {
-        if occurrence.contract_id == contract_id
-            && occurrence.action_state.is_pending()
-            && occurrence.occurs_local_at < now_local
-        {
-            occurrence
-                .set_action_state(OccurrenceActionState::Paid, clock.now())
-                .unwrap();
-        }
     }
 }
 
@@ -789,274 +381,6 @@ fn event_input(
         timezone_id: TimezoneId::parse("Asia/Tokyo").unwrap(),
         notification_minutes_before,
     }
-}
-
-fn contract_input_with_title(title: &str) -> ContractInput {
-    let mut input = contract_input();
-    input.title = title.to_owned();
-    input
-}
-
-#[tokio::test]
-async fn auto_schedule_month_end_projects_first_charge_and_month_end_recurrence() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-01-01T00:00:00Z");
-
-    let created = contracts::create(
-        &repository,
-        &clock,
-        owner_id,
-        auto_contract_input(
-            ContractBillingCadence::Monthly,
-            ContractBillingAnchorKind::MonthEnd,
-        ),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        created.terms.schedule_config,
-        ContractScheduleConfig::Auto {
-            auto_schedule: ContractAutoSchedule {
-                cadence: ContractBillingCadence::Monthly,
-                anchor_kind: ContractBillingAnchorKind::MonthEnd,
-            },
-        }
-    );
-
-    let actual = created
-        .occurrences
-        .iter()
-        .take(5)
-        .map(|occurrence| {
-            format!(
-                "{}:{:?}",
-                occurrence.occurs_local_at.iso_string(),
-                occurrence.occurrence_kind
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut actual = actual;
-    actual.sort();
-
-    assert_eq!(
-        actual,
-        vec![
-            "2026-01-10T00:00:00:FirstCharge".to_owned(),
-            "2026-01-31T00:00:00:Billing".to_owned(),
-            "2026-01-31T00:00:00:Renewal".to_owned(),
-            "2026-02-28T00:00:00:Billing".to_owned(),
-            "2026-02-28T00:00:00:Renewal".to_owned(),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn manual_schedule_response_preserves_manual_mode() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-01-01T00:00:00Z");
-
-    let created = contracts::create(&repository, &clock, owner_id, contract_input())
-        .await
-        .unwrap();
-
-    assert_eq!(
-        created.terms.schedule_config,
-        ContractScheduleConfig::Manual
-    );
-}
-
-#[tokio::test]
-async fn auto_schedule_charge_day_projects_same_day_monthly_recurrence() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-01-01T00:00:00Z");
-
-    let created = contracts::create(
-        &repository,
-        &clock,
-        owner_id,
-        auto_contract_input(
-            ContractBillingCadence::Monthly,
-            ContractBillingAnchorKind::ChargeDay,
-        ),
-    )
-    .await
-    .unwrap();
-
-    let actual = created
-        .occurrences
-        .iter()
-        .take(5)
-        .map(|occurrence| {
-            format!(
-                "{}:{:?}",
-                occurrence.occurs_local_at.iso_string(),
-                occurrence.occurrence_kind
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut actual = actual;
-    actual.sort();
-
-    assert_eq!(
-        actual,
-        vec![
-            "2026-01-10T00:00:00:FirstCharge".to_owned(),
-            "2026-02-10T00:00:00:Billing".to_owned(),
-            "2026-02-10T00:00:00:Renewal".to_owned(),
-            "2026-03-10T00:00:00:Billing".to_owned(),
-            "2026-03-10T00:00:00:Renewal".to_owned(),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn auto_schedule_month_start_projects_first_charge_and_month_boundaries() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-01-01T00:00:00Z");
-
-    let created = contracts::create(
-        &repository,
-        &clock,
-        owner_id,
-        auto_contract_input(
-            ContractBillingCadence::Monthly,
-            ContractBillingAnchorKind::MonthStart,
-        ),
-    )
-    .await
-    .unwrap();
-
-    let actual = created
-        .occurrences
-        .iter()
-        .take(5)
-        .map(|occurrence| {
-            format!(
-                "{}:{:?}",
-                occurrence.occurs_local_at.iso_string(),
-                occurrence.occurrence_kind
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut actual = actual;
-    actual.sort();
-
-    assert_eq!(
-        actual,
-        vec![
-            "2026-01-10T00:00:00:FirstCharge".to_owned(),
-            "2026-02-01T00:00:00:Billing".to_owned(),
-            "2026-02-01T00:00:00:Renewal".to_owned(),
-            "2026-03-01T00:00:00:Billing".to_owned(),
-            "2026-03-01T00:00:00:Renewal".to_owned(),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn auto_schedule_yearly_uses_free_trial_end_as_default_first_charge() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-    let mut input = auto_contract_input(
-        ContractBillingCadence::Yearly,
-        ContractBillingAnchorKind::ChargeDay,
-    );
-    input.terms.service_start_at = LocalDate::parse("2026-03-01").unwrap();
-    input.terms.free_trial_end_at = Some(LocalDate::parse("2026-03-15").unwrap());
-
-    let created = contracts::create(&repository, &clock, owner_id, input)
-        .await
-        .unwrap();
-
-    let actual = created
-        .occurrences
-        .iter()
-        .take(4)
-        .map(|occurrence| {
-            format!(
-                "{}:{:?}",
-                occurrence.occurs_local_at.iso_string(),
-                occurrence.occurrence_kind
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut actual = actual;
-    actual.sort();
-
-    assert_eq!(
-        actual,
-        vec![
-            "2026-03-15T00:00:00:FirstCharge".to_owned(),
-            "2026-03-15T00:00:00:FreeTrialEnd".to_owned(),
-            "2027-03-15T00:00:00:Billing".to_owned(),
-            "2027-03-15T00:00:00:Renewal".to_owned(),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn calendar_merges_events_and_occurrences() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    events::create(
-        &repository,
-        &clock,
-        owner_id,
-        event_input(
-            "Rent",
-            "2026-03-05T09:00:00",
-            EventKind::Deadline,
-            NOTIFY_1_DAY,
-        ),
-    )
-    .await
-    .unwrap();
-    let created = contracts::create(&repository, &clock, owner_id, contract_input())
-        .await
-        .unwrap();
-
-    let calendar = calendar::list(
-        &repository,
-        owner_id,
-        LocalDateTime::parse("2026-03-01T00:00:00").unwrap(),
-        LocalDateTime::parse("2026-03-31T23:59:59").unwrap(),
-    )
-    .await
-    .unwrap();
-
-    let items = calendar
-        .into_iter()
-        .map(|item| (item.title, item.occurrence_kind, item.contract_id))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        items,
-        vec![
-            ("Rent".to_owned(), None, None),
-            (
-                "Streaming".to_owned(),
-                Some(OccurrenceKind::CancellationDeadline),
-                Some(created.contract.id),
-            ),
-            (
-                "Streaming".to_owned(),
-                Some(OccurrenceKind::FreeTrialEnd),
-                Some(created.contract.id),
-            ),
-            (
-                "Streaming".to_owned(),
-                Some(OccurrenceKind::FirstCharge),
-                Some(created.contract.id),
-            ),
-        ]
-    );
 }
 
 #[tokio::test]
@@ -1096,27 +420,26 @@ async fn calendar_items_contain_utc_at_and_are_sorted_by_utc() {
     .await
     .unwrap();
 
-    let calendar = calendar::list(
+    let data = calendar::list(
         &repository,
         owner_id,
-        LocalDateTime::parse("2026-03-09T00:00:00").unwrap(),
-        LocalDateTime::parse("2026-03-11T23:59:59").unwrap(),
+        clock.now(),
+        Window::Calendar {
+            from: LocalDate::parse("2026-03-09").unwrap(),
+            until: LocalDate::parse("2026-03-12").unwrap(),
+            zone: TimezoneId::parse("Asia/Tokyo").unwrap(),
+        },
     )
     .await
     .unwrap();
+    let calendar = &data["items"];
 
     // Tokyo 09:00 JST = 2026-03-10T00:00:00Z
     // NY    09:00 EDT = 2026-03-10T13:00:00Z (DST active in March)
-    assert_eq!(calendar[0].title, "Tokyo Morning");
-    assert_eq!(
-        calendar[0].utc_at,
-        UtcDateTime::parse("2026-03-10T00:00:00Z").unwrap()
-    );
-    assert_eq!(calendar[1].title, "NY Morning");
-    assert_eq!(
-        calendar[1].utc_at,
-        UtcDateTime::parse("2026-03-10T13:00:00Z").unwrap()
-    );
+    assert_eq!(calendar[0]["title"], "Tokyo Morning");
+    assert_eq!(calendar[0]["time"]["utc_at"], "2026-03-10T00:00:00Z");
+    assert_eq!(calendar[1]["title"], "NY Morning");
+    assert_eq!(calendar[1]["time"]["utc_at"], "2026-03-10T13:00:00Z");
 }
 
 #[tokio::test]
@@ -1139,57 +462,15 @@ async fn upcoming_items_contain_utc_at() {
     .await
     .unwrap();
 
-    let items = upcoming::list(&repository, &clock, owner_id, 10)
+    let data = calendar::list(&repository, owner_id, clock.now(), Window::Upcoming(10))
         .await
         .unwrap();
+    let items = data["items"].as_array().unwrap();
 
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].contract_id, None);
+    assert_eq!(items[0]["contract_id"], serde_json::Value::Null);
     // Asia/Tokyo 09:00 JST = 00:00 UTC
-    assert_eq!(
-        items[0].utc_at,
-        UtcDateTime::parse("2026-03-05T00:00:00Z").unwrap()
-    );
-}
-
-#[tokio::test]
-async fn upcoming_contract_items_contain_contract_id() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    let created = contracts::create(&repository, &clock, owner_id, contract_input())
-        .await
-        .unwrap();
-
-    let items = upcoming::list(&repository, &clock, owner_id, 20)
-        .await
-        .unwrap();
-
-    assert!(items
-        .iter()
-        .any(|item| item.contract_id == Some(created.contract.id)));
-}
-
-#[tokio::test]
-async fn contract_update_preserves_occurrence_identity_when_natural_key_matches() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    let created = contracts::create(&repository, &clock, owner_id, contract_input())
-        .await
-        .unwrap();
-    let first_occurrence_id = created.occurrences.first().unwrap().id;
-    let contract_id = created.contract.id;
-
-    let mut updated_input = contract_input();
-    updated_input.notes = Some("Updated notes".to_owned());
-    let updated = contracts::update(&repository, &clock, owner_id, contract_id, updated_input)
-        .await
-        .unwrap();
-
-    assert_eq!(updated.occurrences.first().unwrap().id, first_occurrence_id);
+    assert_eq!(items[0]["time"]["utc_at"], "2026-03-05T00:00:00Z");
 }
 
 #[tokio::test]
@@ -1433,171 +714,6 @@ async fn event_update_action_state_restores_notification_target_when_reopened() 
 }
 
 #[tokio::test]
-async fn contract_delete_removes_occurrences_and_notification_targets() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    let contract = contracts::create(&repository, &clock, owner_id, contract_input())
-        .await
-        .unwrap();
-
-    assert!(repository.occurrence_count_for_contract(contract.contract.id) > 0);
-    assert!(repository.notification_target_count() > 0);
-
-    contracts::delete(&repository, owner_id, contract.contract.id)
-        .await
-        .unwrap();
-
-    assert_eq!(
-        contracts::get(&repository, &clock, owner_id, contract.contract.id).await,
-        Err(crate::ApplicationError::not_found("contract"))
-    );
-    assert_eq!(
-        repository.occurrence_count_for_contract(contract.contract.id),
-        0
-    );
-    assert_eq!(repository.notification_target_count(), 0);
-}
-
-#[tokio::test]
-async fn contract_occurrence_lookup_rejects_occurrence_from_different_contract() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    let first_contract = contracts::create(
-        &repository,
-        &clock,
-        owner_id,
-        contract_input_with_title("Streaming"),
-    )
-    .await
-    .unwrap();
-    let second_contract = contracts::create(
-        &repository,
-        &clock,
-        owner_id,
-        contract_input_with_title("Hosting"),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        contracts::get_occurrence(
-            &repository,
-            owner_id,
-            second_contract.contract.id,
-            first_contract.occurrences[0].id,
-        )
-        .await,
-        Err(crate::ApplicationError::not_found("contract_occurrence"))
-    );
-}
-
-#[tokio::test]
-async fn contract_occurrence_action_state_persists_paid_state() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    let contract = contracts::create(&repository, &clock, owner_id, contract_input())
-        .await
-        .unwrap();
-    let first_charge = contract
-        .occurrences
-        .iter()
-        .find(|occurrence| occurrence.occurrence_kind == OccurrenceKind::FirstCharge)
-        .unwrap();
-
-    assert_eq!(
-        repository.notification_target_count_for_source(NotificationSourceId::ContractOccurrence(
-            first_charge.id,
-        ),),
-        1
-    );
-
-    let updated = contracts::update_occurrence_action_state(
-        &repository,
-        &clock,
-        owner_id,
-        contract.contract.id,
-        first_charge.id,
-        cylenclar_domain::OccurrenceActionState::Paid,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        updated.occurrence.action_state,
-        cylenclar_domain::OccurrenceActionState::Paid
-    );
-    assert_eq!(
-        contracts::get_occurrence(&repository, owner_id, contract.contract.id, first_charge.id)
-            .await
-            .unwrap()
-            .occurrence
-            .action_state,
-        cylenclar_domain::OccurrenceActionState::Paid
-    );
-    assert_eq!(
-        repository.notification_target_count_for_source(NotificationSourceId::ContractOccurrence(
-            first_charge.id,
-        ),),
-        0
-    );
-}
-
-#[tokio::test]
-async fn contract_occurrence_action_state_restores_notification_target_when_reopened() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    let contract = contracts::create(&repository, &clock, owner_id, contract_input())
-        .await
-        .unwrap();
-    let first_charge = contract
-        .occurrences
-        .iter()
-        .find(|occurrence| occurrence.occurrence_kind == OccurrenceKind::FirstCharge)
-        .unwrap();
-
-    contracts::update_occurrence_action_state(
-        &repository,
-        &clock,
-        owner_id,
-        contract.contract.id,
-        first_charge.id,
-        cylenclar_domain::OccurrenceActionState::Paid,
-    )
-    .await
-    .unwrap();
-
-    let reopened = contracts::update_occurrence_action_state(
-        &repository,
-        &clock,
-        owner_id,
-        contract.contract.id,
-        first_charge.id,
-        cylenclar_domain::OccurrenceActionState::Pending,
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(
-        reopened.occurrence.action_state,
-        cylenclar_domain::OccurrenceActionState::Pending
-    );
-    assert_eq!(
-        repository.notification_target_count_for_source(NotificationSourceId::ContractOccurrence(
-            first_charge.id,
-        ),),
-        1
-    );
-}
-
-#[tokio::test]
 async fn notification_preferences_toggle_reprojects_ordinary_event_targets() {
     let owner_id = UserId::new();
     let repository = MemoryRepository::default();
@@ -1657,130 +773,6 @@ async fn notification_preferences_toggle_reprojects_ordinary_event_targets() {
         repository
             .notification_target_count_for_source(NotificationSourceId::OrdinaryEvent(event.id,)),
         1
-    );
-}
-
-#[tokio::test]
-async fn notification_preferences_toggle_reprojects_contract_targets() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    contracts::create(&repository, &clock, owner_id, contract_input())
-        .await
-        .unwrap();
-
-    assert_eq!(
-        repository
-            .notification_target_count_for_occurrence_kind(OccurrenceKind::CancellationDeadline),
-        1
-    );
-    // FreeTrialEnd default is 0 (notify at time of event)
-    assert_eq!(
-        repository.notification_target_count_for_occurrence_kind(OccurrenceKind::FreeTrialEnd),
-        1
-    );
-    assert_eq!(
-        repository.notification_target_count_for_occurrence_kind(OccurrenceKind::FirstCharge),
-        1
-    );
-
-    let disabled = notifications::update_preferences(
-        &repository,
-        &clock,
-        owner_id,
-        NotificationPreferencesInput {
-            ordinary_event_enabled: true,
-            contract_enabled: false,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(!disabled.contract_enabled);
-    // All contract notifications disabled
-    assert_eq!(
-        repository
-            .notification_target_count_for_occurrence_kind(OccurrenceKind::CancellationDeadline),
-        0
-    );
-    assert_eq!(
-        repository.notification_target_count_for_occurrence_kind(OccurrenceKind::FreeTrialEnd),
-        0
-    );
-    assert_eq!(
-        repository.notification_target_count_for_occurrence_kind(OccurrenceKind::FirstCharge),
-        0
-    );
-
-    let enabled = notifications::update_preferences(
-        &repository,
-        &clock,
-        owner_id,
-        NotificationPreferencesInput {
-            ordinary_event_enabled: true,
-            contract_enabled: true,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(enabled.contract_enabled);
-    assert_eq!(
-        repository
-            .notification_target_count_for_occurrence_kind(OccurrenceKind::CancellationDeadline),
-        1
-    );
-    // FreeTrialEnd now has a notification target (0 minutes = at-time)
-    assert_eq!(
-        repository.notification_target_count_for_occurrence_kind(OccurrenceKind::FreeTrialEnd),
-        1
-    );
-}
-
-#[tokio::test]
-async fn contract_update_removes_trial_end_occurrence_from_view_and_targets() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    let created = contracts::create(&repository, &clock, owner_id, contract_input())
-        .await
-        .unwrap();
-
-    assert_eq!(
-        repository
-            .active_occurrence_count_for_kind(created.contract.id, OccurrenceKind::FreeTrialEnd),
-        1
-    );
-    // FreeTrialEnd default is 0 (notify at time of event)
-    assert_eq!(
-        repository.notification_target_count_for_occurrence_kind(OccurrenceKind::FreeTrialEnd),
-        1
-    );
-
-    let mut updated_input = contract_input();
-    updated_input.terms.free_trial_end_at = None;
-    let updated = contracts::update(
-        &repository,
-        &clock,
-        owner_id,
-        created.contract.id,
-        updated_input,
-    )
-    .await
-    .unwrap();
-
-    assert!(!updated
-        .occurrences
-        .iter()
-        .any(|occurrence| occurrence.occurrence_kind == OccurrenceKind::FreeTrialEnd));
-    assert_eq!(
-        repository
-            .active_occurrence_count_for_kind(created.contract.id, OccurrenceKind::FreeTrialEnd),
-        0
-    );
-    assert_eq!(
-        repository.notification_target_count_for_occurrence_kind(OccurrenceKind::FreeTrialEnd),
-        0
     );
 }
 
@@ -2070,14 +1062,25 @@ async fn upcoming_list_only_returns_items_inside_horizon() {
     )
     .await
     .unwrap();
-    contracts::create(&repository, &clock, owner_id, contract_input())
-        .await
-        .unwrap();
+    contracts::execute(
+        &repository,
+        owner_id,
+        None,
+        monthly(ContractId::new()),
+        clock.now(),
+        false,
+    )
+    .await
+    .unwrap();
 
-    let items = upcoming::list(&repository, &clock, owner_id, 10)
+    let data = calendar::list(&repository, owner_id, clock.now(), Window::Upcoming(10))
         .await
         .unwrap();
-    let titles = items.into_iter().map(|item| item.title).collect::<Vec<_>>();
+    let items = data["items"].as_array().unwrap();
+    let titles = items
+        .iter()
+        .map(|item| item["title"].as_str().unwrap())
+        .collect::<Vec<_>>();
 
     assert_eq!(titles, vec!["Soon".to_owned()]);
 }
@@ -2109,49 +1112,6 @@ async fn auto_complete_marks_expired_event_as_completed() {
 
     let all = repository.list_all_events(owner_id).await.unwrap();
     assert_eq!(all[0].action_state, EventActionState::Completed);
-}
-
-#[tokio::test]
-async fn auto_complete_marks_expired_billing_occurrence_as_paid() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let creation_clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    let mut input = contract_input();
-    input.terms.cancellation_deadline_at = None;
-    contracts::create(&repository, &creation_clock, owner_id, input)
-        .await
-        .unwrap();
-
-    let occurrences = repository.list_all_occurrences(owner_id).await.unwrap();
-    let billing_pending: Vec<_> = occurrences
-        .iter()
-        .filter(|o| {
-            o.occurrence_kind == OccurrenceKind::Billing
-                && o.action_state == OccurrenceActionState::Pending
-        })
-        .collect();
-    assert!(
-        !billing_pending.is_empty(),
-        "should have pending billing occurrences"
-    );
-
-    let later_clock = fixed_clock("2026-06-01T00:00:00Z");
-    let report = auto_complete::run(&repository, &later_clock).await.unwrap();
-    assert!(report.completed_occurrences > 0);
-
-    let occurrences_after = repository.list_all_occurrences(owner_id).await.unwrap();
-    for occurrence in &occurrences_after {
-        if occurrence.occurrence_kind == OccurrenceKind::Billing {
-            let occurs_at = occurrence
-                .occurs_local_at
-                .to_utc(&occurrence.timezone_id)
-                .unwrap();
-            if occurs_at < later_clock.now() {
-                assert_eq!(occurrence.action_state, OccurrenceActionState::Paid);
-            }
-        }
-    }
 }
 
 #[tokio::test]
@@ -2192,7 +1152,6 @@ async fn auto_complete_returns_zero_report_when_nothing_expired() {
 
     let report = auto_complete::run(&repository, &clock).await.unwrap();
     assert_eq!(report.completed_events, 0);
-    assert_eq!(report.completed_occurrences, 0);
 }
 
 #[tokio::test]
@@ -2232,98 +1191,6 @@ async fn auto_complete_processes_multiple_owners() {
 
     let report = auto_complete::run(&repository, &clock).await.unwrap();
     assert_eq!(report.completed_events, 2);
-}
-
-#[tokio::test]
-async fn batch_update_completes_event_and_occurrence() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-10T00:00:00Z");
-
-    let event = events::create(
-        &repository,
-        &clock,
-        owner_id,
-        event_input(
-            "Meeting",
-            "2026-03-15T10:00:00",
-            EventKind::Meeting,
-            NOTIFY_1_DAY,
-        ),
-    )
-    .await
-    .unwrap();
-
-    let contract = contracts::create(&repository, &clock, owner_id, contract_input())
-        .await
-        .unwrap();
-    let first_charge = contract
-        .occurrences
-        .iter()
-        .find(|occurrence| occurrence.occurrence_kind == OccurrenceKind::FirstCharge)
-        .unwrap();
-
-    assert_eq!(
-        repository
-            .notification_target_count_for_source(NotificationSourceId::OrdinaryEvent(event.id,)),
-        1
-    );
-    assert_eq!(
-        repository.notification_target_count_for_source(NotificationSourceId::ContractOccurrence(
-            first_charge.id,
-        ),),
-        1
-    );
-
-    let results = action_states::batch_update(
-        &repository,
-        &clock,
-        owner_id,
-        BatchActionStateInput {
-            events: vec![BatchEventActionItem {
-                event_id: event.id,
-                action_state: EventActionState::Completed,
-            }],
-            occurrences: vec![BatchOccurrenceActionItem {
-                contract_id: contract.contract.id,
-                occurrence_id: first_charge.id,
-                action_state: OccurrenceActionState::Paid,
-            }],
-        },
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(results.len(), 2);
-    assert!(results.iter().all(|r| r.ok));
-    assert_eq!(results[0].source_type, SourceType::OrdinaryEvent);
-    assert_eq!(results[1].source_type, SourceType::ContractOccurrence);
-    assert_eq!(
-        events::get(&repository, owner_id, event.id)
-            .await
-            .unwrap()
-            .action_state,
-        EventActionState::Completed
-    );
-    assert_eq!(
-        contracts::get_occurrence(&repository, owner_id, contract.contract.id, first_charge.id)
-            .await
-            .unwrap()
-            .occurrence
-            .action_state,
-        OccurrenceActionState::Paid
-    );
-    assert_eq!(
-        repository
-            .notification_target_count_for_source(NotificationSourceId::OrdinaryEvent(event.id,)),
-        0
-    );
-    assert_eq!(
-        repository.notification_target_count_for_source(NotificationSourceId::ContractOccurrence(
-            first_charge.id,
-        ),),
-        0
-    );
 }
 
 #[tokio::test]
@@ -2386,7 +1253,6 @@ async fn batch_update_reports_invalid_transition_without_aborting() {
                     action_state: EventActionState::Completed,
                 },
             ],
-            occurrences: vec![],
         },
     )
     .await
@@ -2413,7 +1279,6 @@ async fn batch_update_reports_not_found_for_missing_event() {
                 event_id: EventId::new(),
                 action_state: EventActionState::Completed,
             }],
-            occurrences: vec![],
         },
     )
     .await
@@ -2434,10 +1299,7 @@ async fn batch_update_with_empty_input_returns_empty_results() {
         &repository,
         &clock,
         owner_id,
-        BatchActionStateInput {
-            events: vec![],
-            occurrences: vec![],
-        },
+        BatchActionStateInput { events: vec![] },
     )
     .await
     .unwrap();
@@ -2475,7 +1337,6 @@ async fn batch_update_rejects_wrong_owner() {
                 event_id: event.id,
                 action_state: EventActionState::Completed,
             }],
-            occurrences: vec![],
         },
     )
     .await
@@ -2503,10 +1364,7 @@ async fn batch_update_rejects_oversized_input() {
         &repository,
         &clock,
         owner_id,
-        BatchActionStateInput {
-            events,
-            occurrences: vec![],
-        },
+        BatchActionStateInput { events },
     )
     .await;
 
@@ -2519,46 +1377,6 @@ async fn batch_update_rejects_oversized_input() {
 }
 
 // ── pending_items tests ──
-
-#[tokio::test]
-async fn pending_items_includes_pending_event_and_occurrence() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    events::create(
-        &repository,
-        &clock,
-        owner_id,
-        event_input(
-            "Pending Event",
-            "2026-03-05T09:00:00",
-            EventKind::General,
-            NOTIFY_1_DAY,
-        ),
-    )
-    .await
-    .unwrap();
-    contracts::create(&repository, &clock, owner_id, contract_input())
-        .await
-        .unwrap();
-
-    let items = pending_items::list(
-        &repository,
-        &clock,
-        owner_id,
-        PendingItemStatusFilter::Pending,
-        Some(7),
-        Some(30),
-    )
-    .await
-    .unwrap();
-
-    assert!(items.iter().any(|i| i.title == "Pending Event"));
-    assert!(items
-        .iter()
-        .any(|i| i.source_type == cylenclar_domain::SourceType::ContractOccurrence));
-}
 
 #[tokio::test]
 async fn pending_items_excludes_completed_when_status_pending() {
@@ -2589,16 +1407,19 @@ async fn pending_items_excludes_completed_when_status_pending() {
     .await
     .unwrap();
 
-    let items = pending_items::list(
+    let data = calendar::list(
         &repository,
-        &clock,
         owner_id,
-        PendingItemStatusFilter::Pending,
-        Some(7),
-        Some(30),
+        clock.now(),
+        Window::Pending {
+            status: PendingItemStatusFilter::Pending,
+            behind: Some(7),
+            ahead: Some(30),
+        },
     )
     .await
     .unwrap();
+    let items = data["items"].as_array().unwrap();
 
     assert!(items.is_empty());
 }
@@ -2632,19 +1453,22 @@ async fn pending_items_includes_completed_when_status_all() {
     .await
     .unwrap();
 
-    let items = pending_items::list(
+    let data = calendar::list(
         &repository,
-        &clock,
         owner_id,
-        PendingItemStatusFilter::All,
-        Some(7),
-        Some(30),
+        clock.now(),
+        Window::Pending {
+            status: PendingItemStatusFilter::All,
+            behind: Some(7),
+            ahead: Some(30),
+        },
     )
     .await
     .unwrap();
+    let items = data["items"].as_array().unwrap();
 
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].title, "Done");
+    assert_eq!(items[0]["title"], "Done");
 }
 
 #[tokio::test]
@@ -2669,19 +1493,22 @@ async fn pending_items_marks_past_items_as_overdue() {
     .await
     .unwrap();
 
-    let items = pending_items::list(
+    let data = calendar::list(
         &repository,
-        &clock,
         owner_id,
-        PendingItemStatusFilter::Pending,
-        Some(7),
-        Some(30),
+        clock.now(),
+        Window::Pending {
+            status: PendingItemStatusFilter::Pending,
+            behind: Some(7),
+            ahead: Some(30),
+        },
     )
     .await
     .unwrap();
+    let items = data["items"].as_array().unwrap();
 
     assert_eq!(items.len(), 1);
-    assert!(items[0].is_overdue);
+    assert!(items[0]["is_overdue"] == true);
 }
 
 #[tokio::test]
@@ -2705,16 +1532,19 @@ async fn pending_items_excludes_out_of_range() {
     .await
     .unwrap();
 
-    let items = pending_items::list(
+    let data = calendar::list(
         &repository,
-        &clock,
         owner_id,
-        PendingItemStatusFilter::All,
-        Some(3),
-        Some(5),
+        clock.now(),
+        Window::Pending {
+            status: PendingItemStatusFilter::All,
+            behind: Some(3),
+            ahead: Some(5),
+        },
     )
     .await
     .unwrap();
+    let items = data["items"].as_array().unwrap();
 
     assert!(items.is_empty());
 }
@@ -2752,18 +1582,21 @@ async fn pending_items_sorted_by_utc_at_ascending() {
     .await
     .unwrap();
 
-    let items = pending_items::list(
+    let data = calendar::list(
         &repository,
-        &clock,
         owner_id,
-        PendingItemStatusFilter::All,
-        Some(7),
-        Some(30),
+        clock.now(),
+        Window::Pending {
+            status: PendingItemStatusFilter::All,
+            behind: Some(7),
+            ahead: Some(30),
+        },
     )
     .await
     .unwrap();
+    let items = data["items"].as_array().unwrap();
 
-    let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+    let titles: Vec<&str> = items.iter().map(|i| i["title"].as_str().unwrap()).collect();
     assert_eq!(titles, vec!["Sooner", "Later"]);
 }
 
@@ -2787,19 +1620,22 @@ async fn pending_items_all_range_is_unbounded() {
     .await
     .unwrap();
 
-    let items = pending_items::list(
+    let data = calendar::list(
         &repository,
-        &clock,
         owner_id,
-        PendingItemStatusFilter::All,
-        None,
-        None,
+        clock.now(),
+        Window::Pending {
+            status: PendingItemStatusFilter::All,
+            behind: None,
+            ahead: None,
+        },
     )
     .await
     .unwrap();
+    let items = data["items"].as_array().unwrap();
 
     assert_eq!(items.len(), 1);
-    assert_eq!(items[0].title, "Far");
+    assert_eq!(items[0]["title"], "Far");
 }
 
 #[tokio::test]
@@ -2855,73 +1691,6 @@ async fn dispatch_sends_notification_with_event_action_data() {
     assert_eq!(
         simd_json::to_string(&action_data.completed_state).unwrap(),
         r#""completed""#
-    );
-}
-
-#[tokio::test]
-async fn dispatch_sends_notification_with_occurrence_action_data() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let create_clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    let mut input = contract_input();
-    input.terms.cancellation_deadline_at = None;
-    let created = contracts::create(&repository, &create_clock, owner_id, input)
-        .await
-        .unwrap();
-    let billing_occurrence = created
-        .occurrences
-        .iter()
-        .find(|o| o.occurrence_kind == OccurrenceKind::Billing)
-        .unwrap()
-        .clone();
-    let contract_id = created.contract.id;
-
-    notifications::add_push_subscription(
-        &repository,
-        &create_clock,
-        owner_id,
-        PushSubscriptionInput {
-            endpoint: "https://example.com".to_owned(),
-            p256dh: "key".to_owned(),
-            auth: "auth".to_owned(),
-        },
-    )
-    .await
-    .unwrap();
-
-    // billing occurrence is 2026-04-15 JST; Standard policy = 24h before
-    // → scheduled at 2026-04-14T00:00:00 JST = 2026-04-13T15:00:00Z
-    let dispatch_clock = fixed_clock("2026-04-14T00:00:00Z");
-
-    let jobs = notifications::claim_due(&repository, &dispatch_clock, 100)
-        .await
-        .unwrap();
-    let billing_job = jobs
-        .iter()
-        .find(|j| {
-            let target = repository.notification_target(j.target_id).unwrap();
-            target.source == NotificationSourceId::ContractOccurrence(billing_occurrence.id)
-        })
-        .expect("billing occurrence should have a notification job");
-
-    let sender = CapturingSender::new();
-    notifications::dispatch(&repository, &dispatch_clock, billing_job.target_id, &sender)
-        .await
-        .unwrap();
-
-    let messages = sender.captured_messages();
-    assert_eq!(messages.len(), 1);
-    let action_data = messages[0].action_data.as_ref().unwrap();
-    assert_eq!(
-        action_data.source_type,
-        cylenclar_domain::SourceType::ContractOccurrence
-    );
-    assert_eq!(action_data.source_id, billing_occurrence.id.to_string());
-    assert_eq!(action_data.contract_id, Some(contract_id.to_string()));
-    assert_eq!(
-        simd_json::to_string(&action_data.completed_state).unwrap(),
-        r#""paid""#
     );
 }
 
@@ -3055,156 +1824,6 @@ async fn claim_due_picks_up_retry_waiting_target_for_reattempt() {
     );
 }
 
-#[tokio::test]
-async fn cadence_change_from_monthly_to_yearly_reduces_billing_occurrences() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    let monthly_input = auto_contract_input(
-        ContractBillingCadence::Monthly,
-        ContractBillingAnchorKind::ChargeDay,
-    );
-    let created = contracts::create(&repository, &clock, owner_id, monthly_input)
-        .await
-        .unwrap();
-
-    let mut yearly_input = auto_contract_input(
-        ContractBillingCadence::Yearly,
-        ContractBillingAnchorKind::ChargeDay,
-    );
-    yearly_input.terms.service_start_at = LocalDate::parse("2026-01-10").unwrap();
-    let updated = contracts::update(
-        &repository,
-        &clock,
-        owner_id,
-        created.contract.id,
-        yearly_input,
-    )
-    .await
-    .unwrap();
-
-    let billing_count = updated
-        .occurrences
-        .iter()
-        .filter(|o| matches!(o.occurrence_kind, OccurrenceKind::Billing))
-        .count();
-    assert_eq!(billing_count, 2);
-}
-
-#[tokio::test]
-async fn cadence_change_removes_old_monthly_billing_from_overview() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    let monthly_input = auto_contract_input(
-        ContractBillingCadence::Monthly,
-        ContractBillingAnchorKind::ChargeDay,
-    );
-    let created = contracts::create(&repository, &clock, owner_id, monthly_input)
-        .await
-        .unwrap();
-    let contract_id = created.contract.id;
-
-    let mut yearly_input = auto_contract_input(
-        ContractBillingCadence::Yearly,
-        ContractBillingAnchorKind::ChargeDay,
-    );
-    yearly_input.terms.service_start_at = LocalDate::parse("2026-01-10").unwrap();
-    contracts::update(&repository, &clock, owner_id, contract_id, yearly_input)
-        .await
-        .unwrap();
-
-    let overview = contracts::get(&repository, &clock, owner_id, contract_id)
-        .await
-        .unwrap();
-    let billing_count = overview
-        .occurrences
-        .iter()
-        .filter(|o| matches!(o.occurrence_kind, OccurrenceKind::Billing))
-        .count();
-    assert_eq!(billing_count, 2);
-}
-
-#[tokio::test]
-async fn title_only_update_keeps_paid_billing_visible_in_overview() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    let clock = fixed_clock("2026-03-01T00:00:00Z");
-
-    let input = auto_contract_input(
-        ContractBillingCadence::Monthly,
-        ContractBillingAnchorKind::ChargeDay,
-    );
-    let created = contracts::create(&repository, &clock, owner_id, input)
-        .await
-        .unwrap();
-    let contract_id = created.contract.id;
-    mark_past_occurrences_as_paid(&repository, contract_id, &clock);
-    let paid_count_before_update = contracts::get(&repository, &clock, owner_id, contract_id)
-        .await
-        .unwrap()
-        .occurrences
-        .iter()
-        .filter(|o| !o.action_state.is_pending())
-        .count();
-    assert_eq!(paid_count_before_update, 2);
-
-    let mut title_only_input = auto_contract_input(
-        ContractBillingCadence::Monthly,
-        ContractBillingAnchorKind::ChargeDay,
-    );
-    title_only_input.title = "Renamed".to_owned();
-    contracts::update(&repository, &clock, owner_id, contract_id, title_only_input)
-        .await
-        .unwrap();
-
-    let overview = contracts::get(&repository, &clock, owner_id, contract_id)
-        .await
-        .unwrap();
-    let paid_count = overview
-        .occurrences
-        .iter()
-        .filter(|o| !o.action_state.is_pending())
-        .count();
-    assert_eq!(paid_count, 2);
-}
-
-#[test]
-fn contract_prices_distinguish_free_from_unset_and_reject_invalid_terms() {
-    let body = |field: &str| {
-        let json = format!(
-            r#"{{
-            "title":"Plan","state":"active",{field}
-            "terms":{{"timezone_id":"UTC","service_start_at":"2026-01-01"}}
-        }}"#
-        );
-        simd_json::from_slice::<ContractInput>(&mut json.into_bytes())
-    };
-    assert_eq!(
-        body(r#""pricing_schedule":null,"#)
-            .unwrap()
-            .pricing_schedule,
-        None
-    );
-    let input =
-        body(r#""pricing_schedule":{"limited":[],"ongoing":{"amount":"0","currency":"JPY"}},"#)
-            .unwrap();
-    assert_eq!(
-        input.pricing_schedule.unwrap().ongoing.amount.to_string(),
-        "0"
-    );
-    for invalid in [
-        r#""pricing_schedule":{"limited":[]},"#,
-        r#""pricing_schedule":{"limited":[],"ongoing":{"amount":"x","currency":"JPY"}},"#,
-        r#""pricing_schedule":{"limited":[],"ongoing":{"amount":"1","currency":"XXX"}},"#,
-        r#""pricing_schedule":{"limited":[{"price":{"amount":"1","currency":"JPY"},"cycles":0}],"ongoing":{"amount":"10","currency":"JPY"}},"#,
-    ] {
-        assert!(body(invalid).is_err(), "{invalid}");
-    }
-}
-
 fn sample_event(owner_id: UserId, title: &str, local_at: &str, now: UtcDateTime) -> OrdinaryEvent {
     OrdinaryEvent::new(
         owner_id,
@@ -3318,5 +1937,303 @@ async fn claim_scheduled_jobs_keeps_due_notifications_for_future_events() {
             .unwrap()
             .action_state,
         EventActionState::Pending
+    );
+}
+
+#[async_trait(?Send)]
+impl ContractRecordReader for MemoryRepository {
+    async fn get_contract_record(
+        &self,
+        owner: UserId,
+        id: ContractId,
+    ) -> Result<Option<ContractRecord>, ApplicationError> {
+        Ok(self
+            .contracts
+            .borrow()
+            .get(&id)
+            .filter(|r| r.owner() == owner)
+            .cloned())
+    }
+    async fn list_contract_records(
+        &self,
+        owner: UserId,
+    ) -> Result<Vec<ContractRow>, RepositoryError> {
+        Ok(self
+            .contracts
+            .borrow()
+            .values()
+            .filter(|r| r.owner() == owner)
+            .cloned()
+            .map(Ok)
+            .collect())
+    }
+}
+#[async_trait(?Send)]
+impl ContractRecordWriter for MemoryRepository {
+    async fn save_contract_record(&self, r: &ContractRecord) -> Result<(), ApplicationError> {
+        let mut records = self.contracts.borrow_mut();
+        if records.get(&r.id()).map_or(0, ContractRecord::version) != r.version() - 1 {
+            return Err(ApplicationError::Conflict);
+        }
+        records.insert(r.id(), r.clone());
+        Ok(())
+    }
+    async fn delete_contract(
+        &self,
+        _: UserId,
+        _: ContractId,
+        _: u32,
+    ) -> Result<(), ApplicationError> {
+        panic!("unexpected delete")
+    }
+    async fn recurring_notice(
+        &self,
+        _: UserId,
+        _: ContractId,
+        _: bool,
+        _: UtcDateTime,
+    ) -> Result<bool, ApplicationError> {
+        panic!("unexpected setting")
+    }
+}
+#[async_trait(?Send)]
+impl NoticeStore for MemoryRepository {
+    async fn refresh_due(&self, _: i64) -> Result<Vec<ContractRow>, RepositoryError> {
+        Ok(Vec::new())
+    }
+    async fn replenish(
+        &self,
+        _: &ContractRecord,
+        _: &[Notice],
+        _: UtcDateTime,
+    ) -> Result<(), RepositoryError> {
+        Err(RepositoryError::new("replenishment unavailable"))
+    }
+    async fn ready(&self, _: i64) -> Result<Vec<NotificationJob>, RepositoryError> {
+        Ok(vec![])
+    }
+    async fn claim(
+        &self,
+        _: NotificationTargetId,
+        _: UtcDateTime,
+    ) -> Result<Option<Lease>, RepositoryError> {
+        Ok(None)
+    }
+    async fn enabled(
+        &self,
+        _: &Lease,
+        _: u32,
+        _: &Notice,
+        _: i64,
+    ) -> Result<bool, RepositoryError> {
+        panic!("unexpected claim")
+    }
+    async fn finish(
+        &self,
+        _: &Lease,
+        _: NotificationStatus,
+        _: i64,
+        _: UtcDateTime,
+    ) -> Result<(), RepositoryError> {
+        panic!("unexpected finish")
+    }
+}
+
+fn monthly(id: ContractId) -> serde_json::Value {
+    json!({"id":id,"command":{"kind":"create","title":"動画","terms":{"zone":"Asia/Tokyo","billing":{"kind":"recurring","origin":{"kind":"known_charge","on":"2027-02-28"},"following":{"cadence":{"kind":"months","day":30,"every":1}}},"renewal":{"kind":"with_billing"},"pricing":{"limited":[{"cycles":2,"price":{"currency":"JPY","amount":"500"}}],"ongoing":{"currency":"JPY","amount":"980"}},"deadline":{"kind":"before_renewal","days":1,"time":"18:00:00"}}}})
+}
+#[tokio::test]
+async fn preview_and_save_share_dates_without_projecting_or_sending() {
+    let repo = MemoryRepository::default();
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-02-28T03:00:00Z").now();
+    let preview = contracts::execute(&repo, owner, None, monthly(id), now, true)
+        .await
+        .unwrap();
+    assert!(repo.contracts.borrow().is_empty());
+    let saved = contracts::execute(&repo, owner, None, monthly(id), now, false)
+        .await
+        .unwrap();
+    assert_eq!(preview, saved);
+    assert_eq!(saved["charges"][1]["on"], "2027-03-30");
+    assert_eq!(
+        saved["summary"]["next_charge"]["related_deadline"]["at"],
+        "2027-02-27T09:00:00Z"
+    );
+    assert_eq!(saved["summary"]["next_deadline"], "2027-03-29T09:00:00Z");
+    assert_eq!(repo.notification_target_count(), 0);
+    let pending = calendar::list(
+        &repo,
+        owner,
+        now,
+        Window::Pending {
+            behind: None,
+            ahead: None,
+            status: PendingItemStatusFilter::Pending,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending["items"], json!([]));
+}
+#[tokio::test]
+async fn invalid_price_or_cycle_cannot_write() {
+    let repo = MemoryRepository::default();
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-02-01T03:00:00Z").now();
+    for (path, value, expected) in [
+        (
+            "/pricing/limited/0/cycles",
+            json!(0),
+            "pricing.limited[0].cycles",
+        ),
+        (
+            "/pricing/ongoing/amount",
+            json!("1,200"),
+            "pricing.ongoing.amount",
+        ),
+        (
+            "/billing/following/cadence/every",
+            json!(1.5),
+            "billing.following.cadence.every",
+        ),
+        (
+            "/billing/following/cadence/every",
+            json!(10000000),
+            "billing.following.cadence.every",
+        ),
+    ] {
+        let mut v = monthly(id);
+        *v["command"]["terms"].pointer_mut(path).unwrap() = value;
+        let err = contracts::execute(&repo, owner, None, v, now, false)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err,ApplicationError::Validation{path,..} if *path==format!("command.terms.{expected}")),
+            "{err:?}"
+        );
+    }
+    assert!(repo.contracts.borrow().is_empty());
+}
+
+#[test]
+fn cancelling_paused_contract_requires_confirmation_to_discard_settlement() {
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-02-28T03:00:00Z").now();
+    let initial = contracts::candidate(owner, id, None, &monthly(id), now, false).unwrap();
+    let change = |r: &ContractRecord, mut c: serde_json::Value| {
+        c["local_today"] = json!("2027-02-28");
+        contracts::candidate(
+            owner,
+            id,
+            Some(r),
+            &json!({"command":c,"expected_version":r.version()}),
+            now,
+            false,
+        )
+    };
+    let paused = change(&initial, json!({"kind":"pause","keep_today":true})).unwrap();
+    let cancelled=change(&paused,json!({"kind":"cancel","regular":{"kind":"none"},"settlement":{"on":"2027-03-01","amount":null}})).unwrap();
+    assert_eq!(
+        change(&cancelled, json!({"kind":"clear_cancellation"})),
+        Err(wire::field(
+            "command.remove_settlement",
+            "confirmation_required"
+        ))
+    );
+    let restored = change(
+        &cancelled,
+        json!({"kind":"clear_cancellation","remove_settlement":true}),
+    )
+    .unwrap();
+    assert_eq!(restored.state(), paused.state());
+    assert_eq!(
+        contracts::detail(&restored, now).unwrap()["charges"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn annual_plan_reminder_uses_the_original_deadline_even_after_it_passes() {
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-01-01T00:00:00Z").now();
+    let mut request = monthly(id);
+    let terms = &mut request["command"]["terms"];
+    terms["billing"]["following"]["cadence"] = json!({"kind":"years","every":1,"month":2,"day":28});
+    terms["deadline"] = json!({"kind":"before_renewal","days":0,"time":"09:00:00"});
+    let initial = contracts::candidate(owner, id, None, &request, now, false).unwrap();
+    let planned = contracts::candidate(
+        owner,
+        id,
+        Some(&initial),
+        &json!({"expected_version":1,"command":{"kind":"plan","on":"2027-02-28"}}),
+        now,
+        false,
+    )
+    .unwrap();
+    let detail = contracts::detail(&planned, now).unwrap();
+    assert_eq!(detail["charges"][2]["on"], "2029-02-28");
+    assert_eq!(detail["summary"]["plan_notice"], "2027-02-27T00:00:00Z");
+    let after = fixed_clock("2027-02-28T01:00:00Z").now();
+    let notices = notices::candidates(&planned, after).unwrap();
+    let reminder = notices.iter().find(|n| n.kind == "plan").unwrap();
+    assert_eq!(json!(reminder.start), detail["summary"]["plan_notice"]);
+    assert!(reminder.body.contains("期限を過ぎました"));
+    assert!(!notices.iter().any(|n| n.kind == "deadline"));
+}
+
+#[test]
+fn a_charge_changed_to_a_same_day_settlement_gets_a_distinct_notice() {
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-02-28T03:00:00Z").now();
+    let initial = contracts::candidate(owner, id, None, &monthly(id), now, false).unwrap();
+    let reminders = notices::candidates(&initial, now).unwrap();
+    assert_eq!(reminders.len(), 1);
+    assert_eq!(reminders[0].kind, "recurring");
+    let edit =
+        json!({"expected_version":1,"command":{"kind":"edit","changes":{"notes":"カード変更"}}});
+    let edited = contracts::candidate(owner, id, Some(&initial), &edit, now, false).unwrap();
+    assert_eq!(
+        notices::candidates(&edited, now).unwrap()[0].key,
+        reminders[0].key
+    );
+    let cancel = json!({"expected_version":2,"command":{"kind":"cancel","local_today":"2027-02-28","regular":{"kind":"none"},"settlement":{"on":"2027-02-28","amount":{"amount":"5000","currency":"JPY"}}}});
+    let cancelled = contracts::candidate(owner, id, Some(&edited), &cancel, now, false).unwrap();
+    let notices = notices::candidates(&cancelled, now).unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_ne!(notices[0].key, reminders[0].key);
+    assert_eq!(notices[0].kind, "settlement");
+    assert!(notices[0].body.contains("5000"));
+    assert!(
+        notices::candidates(&cancelled, fixed_clock("2027-02-28T15:00:00Z").now())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn crossing_midnight_invalidates_an_instruction_to_move_todays_charge() {
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-02-28T14:59:59Z").now();
+    let old = contracts::candidate(owner, id, None, &monthly(id), now, false).unwrap();
+    let request = json!({"expected_version":1,"command":{"kind":"change_schedule","local_today":"2027-02-28","replaces_on":"2027-02-28","new_on":"2027-03-01","cadence":{"kind":"months","every":1,"day":1}}});
+    let preview = contracts::candidate(owner, id, Some(&old), &request, now, true).unwrap();
+    assert_eq!(
+        contracts::detail(&preview, now).unwrap()["charges"][0]["on"],
+        "2027-03-01"
+    );
+    let midnight = fixed_clock("2027-02-28T15:00:00Z").now();
+    assert_eq!(
+        contracts::candidate(owner, id, Some(&old), &request, midnight, false),
+        Err(ApplicationError::Conflict)
     );
 }

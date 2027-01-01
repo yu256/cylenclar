@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 from uuid import uuid4
 
-from check_billing import MIGRATIONS, inspect
+from check_billing import MIGRATIONS, inspect, prepare
 
 
 class BillingMigration(unittest.TestCase):
@@ -54,6 +54,38 @@ class BillingMigration(unittest.TestCase):
         self.db.executescript("""CREATE TABLE d1_migrations(name TEXT);
                                  INSERT INTO d1_migrations VALUES ('0002_pricing.sql');""")
         self.assertEqual(self.results()[key]["candidate"], before)
+
+    def test_staged_cutover_keeps_sent_charge_and_independent_renewal(self):
+        key = self.contract()
+        owner, = self.db.execute("SELECT owner_id FROM contracts").fetchone()
+        for kind in ("billing", "renewal"):
+            self.db.execute("""INSERT INTO contract_occurrences VALUES
+                (?,?,?,?, '2027-03-01T00:00:00','Asia/Tokyo','active','pending',NULL,NULL,NULL,
+                1,?,'2027-01-01','2027-01-01')""", (kind, owner, key, kind, kind))
+            self.db.execute("""INSERT INTO notification_targets VALUES
+                (?,?,'contract_occurrence',?,'contract_reminder','2027-02-27T00:00:00','Asia/Tokyo',
+                '2027-02-26T15:00:00Z','sent',NULL,NULL,1,?,NULL,'2027-01-01','2027-01-01')""",
+                (kind, owner, kind, kind))
+        sql = prepare(self.db, "2027-02-27T00:00:00Z", "2027-04-30T15:00:00Z")
+        self.db.executescript((MIGRATIONS / "0002_pricing.sql").read_text())
+        self.db.executescript(sql)
+        self.db.executescript((MIGRATIONS / "0003_forecast.sql").read_text())
+        keys = {r[0] for r in self.db.execute("SELECT dedupe_key FROM notification_targets WHERE status='sent'")}
+        self.assertEqual(keys, {f"v1:{owner}:{key}:{kind}:2027-03-01" for kind in ("charge", "renewal")})
+        schedule, = self.db.execute("SELECT schedule_config FROM contract_terms").fetchone()
+        self.assertEqual(json.loads(schedule)["billing"]["following"]["first"], "2027-02-01")
+        self.assertEqual(list(self.db.execute("PRAGMA foreign_key_check")), [])
+
+    def test_stale_import_fails_before_dropping_legacy_tables(self):
+        self.contract()
+        sql = prepare(self.db, "2027-02-27T00:00:00Z", "2027-04-30T15:00:00Z")
+        self.db.executescript((MIGRATIONS / "0002_pricing.sql").read_text())
+        self.db.executescript(sql)
+        self.db.execute("UPDATE contract_terms SET version=2")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.executescript((MIGRATIONS / "0003_forecast.sql").read_text())
+        self.assertEqual(self.db.execute("SELECT version FROM contract_terms").fetchone()[0], 2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM contract_occurrences").fetchone()[0], 0)
 
     def test_corrupt_phase_aborts_before_any_update(self):
         self.contract()

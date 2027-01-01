@@ -1,19 +1,17 @@
 use base64::{engine::general_purpose, Engine as _};
 use cylenclar_application::{
-    action_states, calendar, contracts, events, notifications, pending_items, upcoming,
-    ApplicationError, BatchActionStateInput, CalendarItemView, ContractInput,
-    ContractOccurrenceDetailView, ContractOverviewView, DispatchReport, EventInput,
-    NotificationJob, NotificationPreferencesInput, NotificationSettingsView,
-    PendingItemStatusFilter, PendingItemView, PushSender, PushSubscriptionInput, SessionView,
-    SystemClock, UpcomingItemView,
+    action_states,
+    calendar::{self, Window},
+    contracts, events, notifications, ApplicationError, BatchActionStateInput, Clock,
+    ContractRecordWriter, DispatchReport, EventInput, NotificationJob,
+    NotificationPreferencesInput, NotificationSettingsView, PendingItemStatusFilter, PushSender,
+    PushSubscriptionInput, SessionView, SystemClock,
 };
-use cylenclar_domain::{
-    ContractId, ContractOccurrence, ContractOccurrenceId, EventActionState, EventId,
-    OccurrenceActionState,
-};
+use cylenclar_domain::{ContractId, EventActionState, EventId, LocalDate, TimezoneId};
 use cylenclar_infrastructure::D1Repository;
 use js_sys::Uint8Array;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
 use web_push_native::{jwt_simple::algorithms::ES256KeyPair, Auth as WebPushAuth, WebPushBuilder};
 use worker::{
     console_error, console_log, event, Context, Env, Error, Fetch, Headers, MessageBatch,
@@ -84,8 +82,15 @@ struct EventActionStateInput {
 }
 
 #[derive(Debug, Deserialize)]
-struct OccurrenceActionStateInput {
-    action_state: OccurrenceActionState,
+struct DateRange {
+    from: LocalDate,
+    until: LocalDate,
+}
+#[derive(Deserialize)]
+struct CalendarQuery {
+    from: LocalDate,
+    until: LocalDate,
+    zone: TimezoneId,
 }
 
 struct WorkerPushSender {
@@ -164,18 +169,24 @@ impl PushSender for WorkerPushSender {
         ));
         let request = Request::new_with_init(&push_request.uri().to_string(), &request_init)
             .map_err(|error| error.to_string())?;
-        let mut response = Fetch::Request(request)
-            .send()
-            .await
-            .map_err(|error| error.to_string())?;
-        let status = response.status_code();
-        if (200..300).contains(&status) {
-            Ok(Some(status))
-        } else {
-            let body = response.text().await.unwrap_or_default();
-            Err(format!(
-                "web push endpoint returned status {status}: {body}"
-            ))
+        let controller = worker::AbortController::default();
+        let signal = controller.signal();
+        let fetch = Fetch::Request(request);
+        let send = std::pin::pin!(fetch.send_with_signal(&signal));
+        let timeout = std::pin::pin!(worker::Delay::from(std::time::Duration::from_secs(15)));
+        match futures::future::select(send, timeout).await {
+            futures::future::Either::Left((result, _)) => {
+                let status = result.map_err(|e| e.to_string())?.status_code();
+                if (200..300).contains(&status) {
+                    Ok(Some(status))
+                } else {
+                    Err(format!("web push endpoint returned status {status}"))
+                }
+            }
+            futures::future::Either::Right(_) => {
+                controller.abort();
+                Err("web push timed out".to_owned())
+            }
         }
     }
 }
@@ -228,7 +239,7 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
             return with_cors(
                 json_with_status(
                     &ErrorResponse {
-                        error: "database unavailable",
+                        error: "database_unavailable",
                     },
                     503,
                 )?,
@@ -329,7 +340,7 @@ async fn queue(
         match notifications::dispatch(&repository, &clock, message.body().target_id, &sender).await
         {
             Ok(report) => {
-                if report.failed > 0 || report.sent == 0 {
+                if report.failed > 0 {
                     console_error!(
                         "notification {} sent={} failed={}",
                         report.target_id,
@@ -425,86 +436,107 @@ async fn route_request(
         }
 
         (Method::Get, ["contracts"]) => {
-            let contracts: Vec<ContractOverviewView> =
-                contracts::list(repository, clock, owner_id).await?;
-            json_ok(&contracts)
+            json_ok(&contracts::list(repository, owner_id, clock.now()).await?)
+        }
+        (Method::Post, ["contracts", "preview"]) => {
+            let body = parse_json_body::<Value>(req).await?;
+            json_ok(&contracts::execute(repository, owner_id, None, body, clock.now(), true).await?)
         }
         (Method::Post, ["contracts"]) => {
-            let input = parse_json_body::<ContractInput>(req).await?;
-            json_ok(&contracts::create(repository, clock, owner_id, input).await?)
+            let body = parse_json_body::<Value>(req).await?;
+            Ok(json_ok(
+                &contracts::execute(repository, owner_id, None, body, clock.now(), false).await?,
+            )?
+            .with_status(201))
         }
-        (Method::Get, ["contracts", contract_id]) => {
-            let contract_id = parse_contract_id(contract_id)?;
-            json_ok(&contracts::get(repository, clock, owner_id, contract_id).await?)
+        (Method::Get, ["contracts", id]) => {
+            let r = contracts::load(repository, owner_id, parse_contract_id(id)?).await?;
+            json_ok(&contracts::detail(&r, clock.now()).map_err(|_| ApplicationError::Corrupt)?)
         }
-        (Method::Patch, ["contracts", contract_id]) => {
-            let contract_id = parse_contract_id(contract_id)?;
-            let input = parse_json_body::<ContractInput>(req).await?;
-            json_ok(&contracts::update(repository, clock, owner_id, contract_id, input).await?)
-        }
-        (Method::Delete, ["contracts", contract_id]) => {
-            let contract_id = parse_contract_id(contract_id)?;
-            contracts::delete(repository, owner_id, contract_id).await?;
-            json_ok(&OkResponse { ok: true })
-        }
-        (Method::Get, ["contracts", contract_id, "occurrences"]) => {
-            let contract_id = parse_contract_id(contract_id)?;
-            let occurrences: Vec<ContractOccurrence> =
-                contracts::list_occurrences(repository, owner_id, contract_id).await?;
-            json_ok(&occurrences)
-        }
-        (Method::Get, ["contracts", contract_id, "occurrences", occurrence_id]) => {
-            let contract_id = parse_contract_id(contract_id)?;
-            let occurrence_id = parse_occurrence_id(occurrence_id)?;
-            let detail: ContractOccurrenceDetailView =
-                contracts::get_occurrence(repository, owner_id, contract_id, occurrence_id).await?;
-            json_ok(&detail)
-        }
-        (
-            Method::Patch,
-            ["contracts", contract_id, "occurrences", occurrence_id, "action-state"],
-        ) => {
-            let contract_id = parse_contract_id(contract_id)?;
-            let occurrence_id = parse_occurrence_id(occurrence_id)?;
-            let input = parse_json_body::<OccurrenceActionStateInput>(req).await?;
+        (Method::Patch, ["contracts", id]) => {
+            let body = parse_json_body::<Value>(req).await?;
             json_ok(
-                &contracts::update_occurrence_action_state(
+                &contracts::execute(
                     repository,
-                    clock,
                     owner_id,
-                    contract_id,
-                    occurrence_id,
-                    input.action_state,
+                    Some(parse_contract_id(id)?),
+                    body,
+                    clock.now(),
+                    false,
                 )
                 .await?,
             )
         }
-
+        (Method::Delete, ["contracts", id]) => {
+            let version = req
+                .headers()
+                .get("If-Match")
+                .map_err(invalid_request_body_error)?
+                .and_then(|v| v.trim_matches('"').parse::<u32>().ok())
+                .ok_or(ApplicationError::invalid_input("If-Match is required"))?;
+            repository
+                .delete_contract(owner_id, parse_contract_id(id)?, version)
+                .await?;
+            Response::empty()
+                .map(|r| r.with_status(204))
+                .map_err(worker_to_repository_error)
+        }
+        (Method::Put, ["contracts", id, "recurring-notice"]) => {
+            let body = parse_json_body::<Value>(req).await?;
+            let enabled = cylenclar_application::wire::parse(&body["enabled"], "enabled")?;
+            json_ok(
+                &json!({"enabled":repository.recurring_notice(owner_id,parse_contract_id(id)?,enabled,clock.now()).await?}),
+            )
+        }
+        (Method::Get, ["contracts", id, "occurrences"]) => {
+            let q = parse_query::<DateRange>(req)?;
+            let r = contracts::load(repository, owner_id, parse_contract_id(id)?).await?;
+            json_ok(&calendar::for_contract(&r, q.from, q.until, clock.now())?)
+        }
         (Method::Get, ["calendar"]) => {
-            let query = parse_query::<RangeQuery>(req)?;
-            let items: Vec<CalendarItemView> =
-                calendar::list(repository, owner_id, query.from, query.to).await?;
-            json_ok(&items)
+            let q = parse_query::<CalendarQuery>(req)?;
+            json_ok(
+                &calendar::list(
+                    repository,
+                    owner_id,
+                    clock.now(),
+                    Window::Calendar {
+                        from: q.from,
+                        until: q.until,
+                        zone: q.zone,
+                    },
+                )
+                .await?,
+            )
         }
         (Method::Get, ["upcoming"]) => {
-            let query = parse_query::<UpcomingQuery>(req)?;
-            let items: Vec<UpcomingItemView> =
-                upcoming::list(repository, clock, owner_id, query.days.unwrap_or(30)).await?;
-            json_ok(&items)
+            let q = parse_query::<UpcomingQuery>(req)?;
+            json_ok(
+                &calendar::list(
+                    repository,
+                    owner_id,
+                    clock.now(),
+                    Window::Upcoming(q.days.unwrap_or(30)),
+                )
+                .await?,
+            )
         }
         (Method::Get, ["pending-items"]) => {
-            let query = parse_query::<PendingItemsQuery>(req)?;
-            let (days_behind, days_ahead) = query.range();
-            let items: Vec<PendingItemView> = pending_items::list(
-                repository,
-                clock,
-                owner_id,
-                query.status,
-                days_behind,
-                days_ahead,
+            let q = parse_query::<PendingItemsQuery>(req)?;
+            let (behind, ahead) = q.range();
+            json_ok(
+                &calendar::list(
+                    repository,
+                    owner_id,
+                    clock.now(),
+                    Window::Pending {
+                        status: q.status,
+                        behind,
+                        ahead,
+                    },
+                )
+                .await?,
             )
-            .await?;
-            json_ok(&items)
         }
         (Method::Get, ["push-subscriptions"]) => {
             json_ok(&notifications::list_push_subscriptions(repository, owner_id).await?)
@@ -548,11 +580,10 @@ async fn run_scheduled(env: Env) -> Result<()> {
     let (auto_complete_report, jobs) = notifications::claim_scheduled_jobs(&repository, &clock)
         .await
         .map_err(worker_error)?;
-    if auto_complete_report.completed_events > 0 || auto_complete_report.completed_occurrences > 0 {
+    if auto_complete_report.completed_events > 0 {
         console_log!(
-            "auto_complete completed_events={} completed_occurrences={}",
-            auto_complete_report.completed_events,
-            auto_complete_report.completed_occurrences
+            "auto_complete completed_events={}",
+            auto_complete_report.completed_events
         );
     }
     if jobs.is_empty() {
@@ -560,7 +591,12 @@ async fn run_scheduled(env: Env) -> Result<()> {
     }
 
     match env.queue("cylenclar_notifications") {
-        Ok(queue) => queue.send_batch(jobs).await,
+        Ok(queue) => {
+            for batch in jobs.chunks(100) {
+                queue.send_batch(batch.to_vec()).await?;
+            }
+            Ok(())
+        }
         Err(_) => {
             let sender = WorkerPushSender::from_env(&env);
             for job in jobs {
@@ -592,10 +628,6 @@ fn parse_event_id(value: &str) -> std::result::Result<EventId, ApplicationError>
 }
 
 fn parse_contract_id(value: &str) -> std::result::Result<ContractId, ApplicationError> {
-    value.parse().map_err(ApplicationError::from)
-}
-
-fn parse_occurrence_id(value: &str) -> std::result::Result<ContractOccurrenceId, ApplicationError> {
     value.parse().map_err(ApplicationError::from)
 }
 
@@ -641,6 +673,23 @@ fn json_with_status<T: Serialize>(value: &T, status: u16) -> Result<Response> {
 
 fn application_error_response(error: ApplicationError) -> Result<Response> {
     match error {
+        ApplicationError::Validation { path, code } => json_with_status(
+            &json!({"error":"validation_failed","issues":[{"path":path,"code":code}]}),
+            422,
+        ),
+        ApplicationError::Conflict => json_with_status(&ErrorResponse { error: "conflict" }, 409),
+        ApplicationError::Corrupt => json_with_status(
+            &ErrorResponse {
+                error: "invalid_stored_contract",
+            },
+            500,
+        ),
+        ApplicationError::OutcomeUnknown => json_with_status(
+            &ErrorResponse {
+                error: "outcome_unknown",
+            },
+            503,
+        ),
         ApplicationError::Domain(domain_error) => {
             let message = domain_error.to_string();
             json_with_status(&ErrorResponse { error: &message }, 400)
@@ -652,9 +701,9 @@ fn application_error_response(error: ApplicationError) -> Result<Response> {
             console_error!("application repository error: {message}");
             json_with_status(
                 &ErrorResponse {
-                    error: "internal_server_error",
+                    error: "database_unavailable",
                 },
-                500,
+                503,
             )
         }
         ApplicationError::NotFound { .. } => {

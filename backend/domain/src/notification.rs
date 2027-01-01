@@ -1,7 +1,7 @@
 use crate::{
-    error::ActionState, ContractOccurrence, ContractOccurrenceId, DomainError, EventId,
-    NotificationDispatchId, NotificationTargetId, OrdinaryEvent, PushSubscriptionId, RangeField,
-    TimezoneId, UserId, UtcDateTime,
+    error::ActionState, ContractOccurrenceId, DomainError, EventId, NotificationDispatchId,
+    NotificationTargetId, OrdinaryEvent, PushSubscriptionId, RangeField, TimezoneId, UserId,
+    UtcDateTime,
 };
 use chrono::{Datelike, Duration, Timelike};
 use serde::{Deserialize, Serialize};
@@ -20,11 +20,6 @@ impl TryFrom<u32> for NotificationLeadTime {
 }
 
 impl NotificationLeadTime {
-    pub(crate) const AT_EVENT: Self = Self(0);
-    pub(crate) const SIX_HOURS: Self = Self(6 * 60);
-    pub(crate) const ONE_DAY: Self = Self(1440);
-    pub(crate) const TWO_DAYS: Self = Self(2 * 1440);
-    pub(crate) const THREE_DAYS: Self = Self(3 * 1440);
     pub fn new(minutes: u32) -> Result<Self, DomainError> {
         if minutes > MAX_NOTIFICATION_MINUTES {
             return Err(DomainError::InvalidRange {
@@ -307,32 +302,6 @@ impl NotificationTarget {
             scheduled_local_at,
             timezone_id: event.timezone_id,
             scheduled_utc_at: scheduled_local_at.to_utc(&event.timezone_id)?,
-            status: NotificationStatus::Pending,
-            claim_token: None,
-            claim_until_utc_at: None,
-            attempt_count: 0,
-            dedupe_key: DedupeKey::for_notification(source, notification_kind),
-            last_error: None,
-            created_at: now,
-            updated_at: now,
-        })
-    }
-
-    pub fn for_occurrence(
-        occurrence: &ContractOccurrence,
-        scheduled_local_at: crate::LocalDateTime,
-        now: UtcDateTime,
-    ) -> Result<Self, DomainError> {
-        let source = NotificationSourceId::ContractOccurrence(occurrence.id);
-        let notification_kind = NotificationKind::ContractReminder;
-        Ok(Self {
-            id: NotificationTargetId::new(),
-            owner_id: occurrence.owner_id,
-            source,
-            notification_kind,
-            scheduled_local_at,
-            timezone_id: occurrence.timezone_id,
-            scheduled_utc_at: scheduled_local_at.to_utc(&occurrence.timezone_id)?,
             status: NotificationStatus::Pending,
             claim_token: None,
             claim_until_utc_at: None,

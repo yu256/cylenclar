@@ -5,6 +5,7 @@ python3 ../scripts/check_billing.py COPY.sqlite 2027-01-01T00:00:00Z 2027-04-01T
 The dates of stored occurrences reflect the previous projection horizon. Review
 differences before cutover. This check neither sends messages nor writes to D1.
 """
+from datetime import datetime
 import json
 import sqlite3
 import subprocess
@@ -38,7 +39,44 @@ def converted_price(old, migrated):
     return price
 
 
-def inspect(db, start, end):
+def sent_keys(db, row, candidate):
+    keys = {}
+    now = datetime.fromisoformat(candidate["detail"]["summary"]["as_of"].replace("Z", "+00:00"))
+    active = {n["key"] for n in candidate["notices"]
+              if datetime.fromisoformat(n["start"].replace("Z", "+00:00")) <= now}
+    uncertain = {}
+    linked = candidate["detail"]["terms"]["renewal"]["kind"] == "with_billing"
+    for n in db.execute("""SELECT n.id,n.status,o.occurrence_kind,o.occurs_local_at,o.timezone_id,
+                EXISTS(SELECT 1 FROM notification_dispatches d WHERE d.notification_target_id=n.id
+                       AND d.owner_id=n.owner_id AND d.status='sent') AS delivered
+            FROM notification_targets n JOIN contract_occurrences o ON o.id=n.source_id
+            WHERE n.source_type='contract_occurrence' AND o.contract_id=?
+            ORDER BY n.id""", (row["contract"],)):
+        kind = n["occurrence_kind"]
+        subject = n["occurs_local_at"][:10]
+        if kind == "cancellation_deadline":
+            subject = f'{n["occurs_local_at"]}:{n["timezone_id"]}'
+        purpose = {"first_charge": "charge", "billing": "charge", "free_trial_end": "trial_end",
+                   "cancellation_scheduled": "plan", "cancellation_deadline": "deadline",
+                   "renewal": "charge" if linked else "renewal"}.get(kind, kind)
+        key = f'v1:{row["owner"]}:{row["contract"]}:{purpose}:{subject}'
+        if n["delivered"] or n["status"] == "sent":
+            # Preserve every dispatch, assigning the unique new key to one target.
+            keys.setdefault(key, n["id"])
+        elif key in active and n["status"] in ("claimed", "queued", "retry_waiting"):
+            uncertain[key] = n["id"]
+    unresolved = [target for key, target in uncertain.items() if key not in keys]
+    if unresolved:
+        raise ValueError(f"verify delivery before cutover: {unresolved}")
+    return {target: key for key, target in keys.items()}
+
+
+def inspect(db, start, end, staging=None):
+    for target, in db.execute("""SELECT n.id FROM notification_targets n
+        LEFT JOIN contract_occurrences o ON n.source_id=o.id AND n.owner_id=o.owner_id
+        LEFT JOIN contracts c ON o.contract_id=c.id AND o.owner_id=c.owner_id
+        WHERE n.source_type='contract_occurrence' AND c.id IS NULL"""):
+        yield {"id": target, "issue": "missing notification source or owner mismatch"}
     db.row_factory = sqlite3.Row
     migrated = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='d1_migrations'").fetchone()
     if migrated:
@@ -48,7 +86,7 @@ def inspect(db, start, end):
         yield {"id": row["id"], "issue": "orphan contract_terms"}
 
     inputs = []
-    for record in db.execute("""SELECT c.id AS contract, c.owner_id AS owner, c.state,
+    for record in db.execute("""SELECT c.id AS contract, c.owner_id AS owner, c.state,c.title,c.notes,c.created_at,c.updated_at AS contract_updated,
             c.pricing_schedule, t.*, count(t.id) OVER (PARTITION BY c.id) AS terms_count
             FROM contracts c LEFT JOIN contract_terms t ON c.id=t.contract_id ORDER BY c.id"""):
         row = dict(record)
@@ -81,19 +119,51 @@ def inspect(db, start, end):
         if isinstance(candidate, str):
             yield {"id": key, "issue": candidate}
         elif candidate is not None:
+            imported = candidate.pop("import")
+            try:
+                keys = sent_keys(db, row, candidate)
+            except ValueError as exc:
+                yield {"id": key, "issue": str(exc)}
+                continue
+            if staging is not None:
+                staging.append((key, row["owner"], row["id"], row["version"], row["contract_updated"],
+                                imported["state"], imported["schedule"], imported["paused_since"],
+                                imported["cancellation"], keys, row["pricing_schedule"]))
             old = db.execute("""SELECT occurrence_kind, occurs_local_at, amount_snapshot,
                                 currency_snapshot FROM contract_occurrences
                                 WHERE contract_id=? AND owner_id=? AND projection_state='active'
                                 AND occurrence_kind IN ('first_charge','billing','renewal','cancellation_deadline')
                                 ORDER BY occurs_local_at, occurrence_kind""", (key, row["owner"]))
-            yield {"id": key, "stored": [dict(item) for item in old], "candidate": candidate}
+            yield {"id": key, "sent_keys": keys, "stored": [dict(item) for item in old], "candidate": candidate}
+
+
+def prepare(db, start, end):
+    staging = []
+    problems = [r for r in inspect(db, start, end, staging) if "issue" in r]
+    if problems:
+        raise ValueError(json.dumps(problems, ensure_ascii=False))
+    header = (MIGRATIONS / "0003_forecast.sql").read_text().split("CREATE TABLE forecast_guard")[0]
+    statements = [header]
+    for values in staging:
+        quoted = []
+        for value in values:
+            if isinstance(value, dict):
+                value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            quoted.append(db.execute("SELECT quote(?)", (value,)).fetchone()[0])
+        statements.append("INSERT INTO forecast_import VALUES (" + ",".join(quoted) + ");")
+    return "\n".join(statements)
 
 
 if __name__ == "__main__":
-    path, start, end = sys.argv[1:]
+    path, start, end, *options = sys.argv[1:]
     issues = 0
     with sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True) as db:
-        for result in inspect(db, start, end):
-            print(json.dumps(result, ensure_ascii=False))
-            issues += "issue" in result
+        if options == ["--prepare"]:
+            print(prepare(db, start, end))
+        elif options:
+            sys.exit("unexpected option")
+        else:
+            for result in inspect(db, start, end):
+                print(json.dumps(result, ensure_ascii=False))
+                issues += "issue" in result
     sys.exit(int(issues != 0))

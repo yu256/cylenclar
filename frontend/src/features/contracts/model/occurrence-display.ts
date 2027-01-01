@@ -1,9 +1,4 @@
-import {
-  formatOccurrenceActionStateLabel,
-  formatOccurrenceKindLabel,
-  type OccurrenceActionState,
-  type OccurrenceKind,
-} from "../api/contracts-api";
+import { formatOccurrenceKindLabel, type OccurrenceKind } from "../api/contracts-api";
 
 export type OccurrenceDisplayGroup<T> = {
   id: string;
@@ -18,57 +13,37 @@ type GroupOptions<T> = {
   getOccursAtKey: (item: T) => string;
 };
 
-function isBillingOrRenewal(
-  occurrenceKind: OccurrenceKind | null,
-): occurrenceKind is "billing" | "renewal" {
-  return occurrenceKind === "billing" || occurrenceKind === "renewal";
-}
-
-function canMergeBillingAndRenewal<T>(current: T, next: T, options: GroupOptions<T>) {
-  const currentContractId = options.getContractId(current);
-  const nextContractId = options.getContractId(next);
-  const currentKind = options.getOccurrenceKind(current);
-  const nextKind = options.getOccurrenceKind(next);
-
-  return (
-    currentContractId &&
-    currentContractId === nextContractId &&
-    options.getOccursAtKey(current) === options.getOccursAtKey(next) &&
-    isBillingOrRenewal(currentKind) &&
-    isBillingOrRenewal(nextKind) &&
-    currentKind !== nextKind
-  );
-}
-
 export function buildOccurrenceDisplayGroups<T>(
   items: T[],
   options: GroupOptions<T>,
-): Array<OccurrenceDisplayGroup<T>> {
-  const groups: Array<OccurrenceDisplayGroup<T>> = [];
-  let index = 0;
-
-  while (index < items.length) {
-    const current = items[index];
-    const next = items[index + 1];
-
-    if (next && canMergeBillingAndRenewal(current, next, options)) {
-      groups.push({
-        id: `${options.getId(current)}:${options.getId(next)}`,
-        kind: "billing_renewal",
-        items: [current, next],
-      });
-      index += 2;
-      continue;
-    }
-
-    groups.push({
-      id: options.getId(current),
+): OccurrenceDisplayGroup<T>[] {
+  const groups: OccurrenceDisplayGroup<T>[] = [];
+  const byDay = new Map<string, OccurrenceDisplayGroup<T>>();
+  for (const item of items) {
+    const contract = options.getContractId(item);
+    const kind = options.getOccurrenceKind(item);
+    const group: OccurrenceDisplayGroup<T> = {
+      id: options.getId(item),
       kind: "single",
-      items: [current],
-    });
-    index += 1;
+      items: [item],
+    };
+    if (contract && (kind === "renewal" || kind === "billing" || kind === "first_charge")) {
+      const key = contract + "/" + options.getOccursAtKey(item);
+      const pair = byDay.get(key);
+      if (
+        pair &&
+        (options.getOccurrenceKind(pair.items[0]) === "renewal") !== (kind === "renewal")
+      ) {
+        pair.kind = "billing_renewal";
+        if (kind === "renewal") pair.items.push(item);
+        else pair.items.unshift(item);
+        byDay.delete(key);
+        continue;
+      }
+      byDay.set(key, group);
+    }
+    groups.push(group);
   }
-
   return groups;
 }
 
@@ -82,22 +57,6 @@ export function formatOccurrenceDisplayGroupLabel<T>(
 
   const occurrenceKind = getOccurrenceKind(group.items[0]);
   return occurrenceKind ? formatOccurrenceKindLabel(occurrenceKind) : "";
-}
-
-export function formatOccurrenceDisplayGroupActionState<T>(
-  group: OccurrenceDisplayGroup<T>,
-  getActionState: (item: T) => OccurrenceActionState,
-) {
-  if (group.kind === "single") {
-    return formatOccurrenceActionStateLabel(getActionState(group.items[0]));
-  }
-
-  const actionStates = new Set(group.items.map(getActionState));
-  if (actionStates.size === 1) {
-    return formatOccurrenceActionStateLabel(getActionState(group.items[0]));
-  }
-
-  return actionStates.has("pending") ? "一部対応" : "支払い・更新済み";
 }
 
 export function resolveOccurrenceDisplayGroupLink<T>(

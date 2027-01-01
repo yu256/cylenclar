@@ -29,7 +29,6 @@ import {
   contractsPageLoader,
   loadContractFormPage,
   loadContractListPage,
-  loadContractOccurrencePage,
 } from "./features/contracts";
 import { eventPageLoader, loadEventFormPage } from "./features/events";
 import { loadNotificationSettingsPage, notificationPageLoader } from "./features/notifications";
@@ -266,7 +265,6 @@ const router = createBrowserRouter([
       {
         path: "contracts/:contractId/occurrences/:occurrenceId",
         loader: contractOccurrencePageLoader,
-        lazy: loadContractOccurrencePage,
       },
       {
         path: "upcoming",

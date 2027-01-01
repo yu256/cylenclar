@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+serde_json = "1"
+serde_path_to_error = "0.1"
 async-trait.workspace = true
 chrono = { workspace = true, features = ["std"] }
 cylenclar-domain = { path = "../domain" }

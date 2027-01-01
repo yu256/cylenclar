@@ -1,15 +1,26 @@
 //! Read one legacy contract per line from scripts/check_billing.py. No Worker or Queue bindings.
 use chrono::{Datelike, Duration, NaiveTime};
+use cylenclar_application::{contracts, notices, wire};
 use cylenclar_domain::{
-    billing::*, ContractScheduleConfig, ContractState, LocalDate, LocalDateTime, Month,
-    NotificationLeadTime, PricingSchedule, RecurrenceAnchorKind, RecurrenceRule, RecurrenceUnit,
-    TimezoneId, TrialEndOffset, UtcDateTime,
+    billing::*, subscription::*, ContractId, ContractScheduleConfig, ContractState,
+    ContractTermsId, EntityKind, LocalDate, LocalDateTime, Month, NotificationLeadTime,
+    PricingSchedule, RecurrenceAnchorKind, RecurrenceRule, RecurrenceUnit, SanitizedText,
+    TimezoneId, Title, TrialEndOffset, Trimmed, UserId, UtcDateTime,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::io::{self, BufRead};
 
 #[derive(Deserialize)]
 struct Row {
+    contract: ContractId,
+    owner: UserId,
+    id: ContractTermsId,
+    title: String,
+    notes: Option<String>,
+    created_at: UtcDateTime,
+    contract_updated: UtcDateTime,
+    version: u32,
     state: ContractState,
     timezone_id: TimezoneId,
     service_start_at: LocalDate,
@@ -29,6 +40,9 @@ struct Row {
 
 #[derive(Serialize)]
 struct Comparison {
+    import: Value,
+    detail: Value,
+    notices: Vec<notices::Notice>,
     charges: Charges,
     remaining: Remaining,
     next_price_change: Option<Charge>,
@@ -137,6 +151,8 @@ fn compare(row: Row, now: UtcDateTime, until: UtcDateTime) -> Result<Comparison,
         .map_err(invalid)?;
     let mut deadlines = Vec::new();
     let mut next_deadline = None;
+    let mut deadline = None;
+    let mut trial_deadline = None;
     let fixed_deadline = match (
         row.cancellation_deadline_at,
         row.cancellation_deadline_hours_before,
@@ -144,8 +160,12 @@ fn compare(row: Row, now: UtcDateTime, until: UtcDateTime) -> Result<Comparison,
         row.cancellation_deadline_target_month,
     ) {
         (None, None, None, None) => None,
-        (Some(at), None, None, None) => Some(at.to_utc(&zone).map_err(|e| e.to_string())?),
+        (Some(at), None, None, None) => {
+            deadline = Some(DeadlineRule::Absolute(at));
+            Some(at.to_utc(&zone).map_err(|e| e.to_string())?)
+        }
         (None, Some(hours), Some(1), None) => {
+            trial_deadline = Some(TrialDeadline::BeforeEnd { hours });
             let last = row.free_trial_end_at.ok_or("missing free_trial_end_at")?;
             let local = TrialEndOffset::new(hours)
                 .and_then(|offset| offset.deadline_for(last))
@@ -165,13 +185,54 @@ fn compare(row: Row, now: UtcDateTime, until: UtcDateTime) -> Result<Comparison,
                 boundary,
                 target_month,
             };
+            deadline = Some(DeadlineRule::Renewal(rule));
             next_deadline = f.next_deadline(rule, zone, now).map_err(invalid)?;
             deadlines = f.deadlines(rule, zone, now, until).map_err(invalid)?;
             None
         }
         _ => return Err("inconsistent cancellation_deadline fields".into()),
     };
+    let state = match cancellation {
+        Some(record) => State::Cancelled {
+            previous: mode,
+            record,
+        },
+        None => State::Open {
+            mode,
+            cancel_on: row.cancellation_scheduled_at,
+        },
+    };
+    let terms = Terms {
+        zone,
+        start: Some(row.service_start_at),
+        service_end: row.service_end_at,
+        trial: row.free_trial_end_at.map(|last_day| Trial {
+            last_day,
+            deadline: trial_deadline,
+        }),
+        plan: plan.clone(),
+        deadline,
+    };
+    let bad = |e: Invalid| format!("{e:?}");
+    let record = ContractRecord::restore(Stored {
+        id: row.contract,
+        owner: row.owner,
+        terms_id: row.id,
+        version: row.version,
+        created: row.created_at,
+        updated: row.contract_updated,
+        title: Title::parse(Trimmed(row.title), EntityKind::Contract).map_err(|e| e.to_string())?,
+        notes: row.notes.and_then(|s| SanitizedText::parse(Trimmed(s))),
+        terms,
+        state,
+        recurring_notice_enabled: true,
+    })
+    .map_err(bad)?;
+    let detail = contracts::detail(&record, now).map_err(bad)?;
     Ok(Comparison {
+        import: json!({"state":detail["summary"]["state"],"paused_since":detail["summary"]["paused_since"],"schedule":wire::schedule_json(record.terms()),"cancellation":cancellation.map(wire::cancellation)}),
+        detail,
+        notices: notices::candidates(&record, now).map_err(bad)?,
         remaining: f.remaining(today).map_err(invalid)?,
         next_price_change: f.next_price_change(today).map_err(invalid)?,
         charges: f.charges(today, end).map_err(invalid)?,

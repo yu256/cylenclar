@@ -1,0 +1,382 @@
+use crate::{
+    calendar::{self, midnight, shift, Time},
+    ApplicationError as App, Clock, ContractRecordReader, ContractRow, DispatchReport,
+    NotificationDispatchWriter, NotificationJob, NotificationMessage, PushSender,
+    PushSubscriptionReader, RepositoryError,
+};
+use async_trait::async_trait;
+use chrono::Duration;
+use cylenclar_domain::{billing::*, subscription::*, OccurrenceKind as K, *};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Notice {
+    pub kind: String,
+    pub on: LocalDate,
+    pub key: String,
+    pub start: UtcDateTime,
+    pub expires: UtcDateTime,
+    pub body: String,
+}
+#[derive(Debug, Clone)]
+pub struct Lease {
+    pub id: NotificationTargetId,
+    pub owner: UserId,
+    pub contract: ContractId,
+    pub key: String,
+    pub generation: u32,
+    pub available: i64,
+}
+
+#[async_trait(?Send)]
+pub trait NoticeStore {
+    async fn refresh_due(&self, now: i64) -> Result<Vec<ContractRow>, RepositoryError>;
+    async fn replenish(
+        &self,
+        record: &ContractRecord,
+        notices: &[Notice],
+        now: UtcDateTime,
+    ) -> Result<(), RepositoryError>;
+    async fn ready(&self, now: i64) -> Result<Vec<NotificationJob>, RepositoryError>;
+    async fn claim(
+        &self,
+        id: NotificationTargetId,
+        now: UtcDateTime,
+    ) -> Result<Option<Lease>, RepositoryError>;
+    async fn enabled(
+        &self,
+        lease: &Lease,
+        version: u32,
+        notice: &Notice,
+        now: i64,
+    ) -> Result<bool, RepositoryError>;
+    async fn finish(
+        &self,
+        lease: &Lease,
+        status: NotificationStatus,
+        available: i64,
+        now: UtcDateTime,
+    ) -> Result<(), RepositoryError>;
+}
+
+fn money(price: Option<Money>) -> String {
+    price.map_or_else(
+        || "金額未定".into(),
+        |p| format!("{} {}", p.amount, p.currency.as_str()),
+    )
+}
+pub fn plan_notice(
+    r: &ContractRecord,
+    day: LocalDate,
+) -> Result<(UtcDateTime, Option<UtcDateTime>), Invalid> {
+    let zone = r.terms().zone;
+    let limit = calendar::occurrences(r, day, tomorrow(day)?, zone)?
+        .into_iter()
+        .filter_map(|o| match o.time {
+            Time::Instant { utc_at, .. } => Some(utc_at),
+            _ => None,
+        })
+        .min();
+    let nine = day
+        .to_datetime_at_midnight()
+        .checked_add(Duration::hours(9))
+        .map_err(|_| Error::Date)?;
+    let start = calculated_time(nine, zone)?;
+    let start = if limit.is_some_and(|at| at <= start) {
+        calculated_time(
+            nine.checked_sub(Duration::days(1))
+                .map_err(|_| Error::Date)?,
+            zone,
+        )?
+    } else {
+        start
+    };
+    Ok((start, limit))
+}
+
+pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, Invalid> {
+    let t = r.terms();
+    let zone = t.zone;
+    let today = t.local_date(now);
+    let horizon = now
+        .as_utc()
+        .checked_add_signed(Duration::hours(48))
+        .ok_or(Error::Date)?;
+    let rows = calendar::occurrences(r, today, shift(today, 8)?, zone)?;
+    let mut notices = Vec::new();
+    let at = |day: LocalDate, hours: i64| -> Result<UtcDateTime, Invalid> {
+        let time = day
+            .to_datetime_at_midnight()
+            .checked_add(Duration::hours(hours))
+            .map_err(|_| Error::Date)?;
+        Ok(calculated_time(time, zone)?)
+    };
+    let key =
+        |purpose: &str, subject: String| format!("v1:{}:{}:{purpose}:{subject}", r.owner(), r.id());
+    let trial_charge = if let Billing::Recurring {
+        origin: ChargeOrigin::First(first),
+        ..
+    } = t.plan.billing()
+    {
+        t.trial
+            .filter(|trial| tomorrow(trial.last_day) == Ok(first))
+            .map(|_| first)
+    } else {
+        None
+    };
+    for row in &rows {
+        let day = row.time.date(zone);
+        let end = midnight(tomorrow(day)?, zone)?;
+        let mut subject = day.to_string();
+        let (kind, purpose, start, expires, body) = match row.kind {
+            K::Billing | K::FirstCharge => {
+                let charge = row.charge.ok_or(Invalid::Transition)?;
+                let (kind, label) = match charge.source {
+                    Source::First => ("first", "初回請求"),
+                    Source::Recurring => ("recurring", "定期請求"),
+                    Source::Once => ("once", "単発請求"),
+                    Source::Settlement => ("settlement", "最終精算"),
+                };
+                let linked = t.plan.renewal() == Renewal::WithBilling
+                    && rows
+                        .iter()
+                        .any(|other| other.kind == K::Renewal && other.time.date(zone) == day);
+                let update = if linked { "・更新" } else { "" };
+                let trial = if trial_charge == Some(day) {
+                    "無料期間終了後の"
+                } else {
+                    ""
+                };
+                let when = if day == today {
+                    "本日".to_owned()
+                } else {
+                    day.to_string()
+                };
+                let first = charge.source == Source::First;
+                (
+                    kind,
+                    if kind == "settlement" { kind } else { "charge" },
+                    at(day, if first { -6 } else { -48 })?,
+                    if first { midnight(day, zone)? } else { end },
+                    format!("{when} {trial}{label}予定{update}　{}", money(charge.price)),
+                )
+            }
+            K::Renewal if t.plan.renewal() == Renewal::WithBilling => continue,
+            K::Renewal => (
+                "renewal",
+                "renewal",
+                at(day, -72)?,
+                end,
+                format!("{day} 更新予定"),
+            ),
+            K::ServiceEnd => (
+                "service_end",
+                "service_end",
+                at(day, -72)?,
+                end,
+                format!("{day} 利用終了"),
+            ),
+            K::FreeTrialEnd if trial_charge.is_some() || r.state().cancellation().is_some() => {
+                continue
+            }
+            K::FreeTrialEnd => (
+                "trial_end",
+                "trial_end",
+                at(day, 9)?,
+                end,
+                format!("{day} 無料期間の最終日"),
+            ),
+            K::CancellationScheduled => {
+                let (start, local_limit) = plan_notice(r, day)?;
+                let mut body = format!("{day} 解約手続きの予定");
+                if let Some(limit) = local_limit {
+                    if limit <= now {
+                        body = format!("{day} 期限を過ぎました。手続き状況を確認してください");
+                    } else {
+                        body.push_str(&format!(
+                            "　解約期限 {}",
+                            LocalDateTime::from_utc(limit, &zone)
+                                .as_naive()
+                                .format("%H:%M")
+                        ));
+                        if let NextCharge::Scheduled(c) = r.forecast()?.next_charge(day)? {
+                            body.push_str(&format!("　{}の請求予定 {}", c.on, money(c.price)));
+                        }
+                    }
+                }
+                ("plan", "plan", start, end, body)
+            }
+            K::CancellationDeadline => {
+                let Time::Instant { utc_at, .. } = row.time else {
+                    continue;
+                };
+                if t.local_date(r.created()) >= day {
+                    continue;
+                }
+                let local = LocalDateTime::from_utc(utc_at, &zone);
+                subject = format!("{local}:{zone}");
+                let start = calculated_time(
+                    local
+                        .checked_sub(Duration::days(3))
+                        .map_err(|_| Error::Date)?,
+                    zone,
+                )?;
+                let mut body = format!("解約期限 {}", local.as_naive().format("%Y-%m-%d %H:%M"));
+                if t.trial_deadline()? == Some(utc_at) {
+                    if let Billing::Recurring {
+                        origin: ChargeOrigin::First(first),
+                        ..
+                    } = t.plan.billing()
+                    {
+                        body.push_str(&format!(
+                            "　初回 {first} {}",
+                            money(t.plan.pricing().map(|p| p.price_at_cycle(0)))
+                        ));
+                    }
+                }
+                ("deadline", "deadline", start, utc_at, body)
+            }
+        };
+        let key = key(purpose, subject);
+        if expires > now
+            && start.as_utc() <= horizon
+            && !notices.iter().any(|n: &Notice| n.key == key)
+        {
+            notices.push(Notice {
+                kind: kind.into(),
+                on: day,
+                key,
+                start,
+                expires,
+                body,
+            });
+        }
+    }
+    if let Some(c) = r
+        .state()
+        .cancellation()
+        .filter(|c| c.regular == RegularEnd::Unknown)
+    {
+        let original = t
+            .plan
+            .forecast(c.last_service_day.or(t.service_end), Mode::Active, None)?;
+        if let NextCharge::Scheduled(charge) = original.next_charge(c.recorded_on)? {
+            let start = at(charge.on, -48)?;
+            let expires = midnight(tomorrow(charge.on)?, zone)?;
+            if expires > now && start.as_utc() <= horizon {
+                notices.push(Notice {
+                    kind: "check_remaining".into(),
+                    on: charge.on,
+                    key: key("check_remaining", c.recorded_on.to_string()),
+                    start,
+                    expires,
+                    body: "解約後に残る請求を確認してください".into(),
+                });
+            }
+        }
+    }
+    Ok(notices)
+}
+
+pub async fn refresh<R: NoticeStore>(
+    repo: &R,
+    now: UtcDateTime,
+) -> Result<Vec<NotificationJob>, App> {
+    let epoch = now.as_utc().timestamp();
+    for record in repo.refresh_due(epoch).await?.into_iter().flatten() {
+        if let Ok(notices) = candidates(&record, now) {
+            // A failed batch stays due. Other contracts and event jobs can still run.
+            let _ = repo.replenish(&record, &notices, now).await;
+        }
+    }
+    Ok(repo.ready(epoch).await?)
+}
+
+pub async fn dispatch<
+    R: NoticeStore + ContractRecordReader + PushSubscriptionReader + NotificationDispatchWriter,
+    C: Clock,
+    S: PushSender,
+>(
+    repo: &R,
+    clock: &C,
+    id: NotificationTargetId,
+    sender: &S,
+) -> Result<Option<DispatchReport>, App> {
+    let now = clock.now();
+    let Some(lease) = repo.claim(id, now).await? else {
+        return Ok(None);
+    };
+    let mut report = DispatchReport {
+        target_id: id,
+        sent: 0,
+        failed: 0,
+    };
+    let mut available = lease.available;
+    let subs = repo.list_push_subscriptions(lease.owner).await?;
+    let record = repo
+        .get_contract_record(lease.owner, lease.contract)
+        .await?;
+    let checked = clock.now();
+    let epoch = checked.as_utc().timestamp();
+    let mut status = NotificationStatus::Cancelled;
+    if let Some(r) = record {
+        let current = candidates(&r, checked)
+            .map_err(|_| App::Corrupt)?
+            .into_iter()
+            .find(|n| n.key == lease.key);
+        if let Some(n) = current {
+            available = available.max(n.start.as_utc().timestamp());
+            status = NotificationStatus::Pending;
+            if checked >= n.start
+                && checked < n.expires
+                && repo.enabled(&lease, r.version(), &n, epoch).await?
+            {
+                let message = NotificationMessage {
+                    title: r.title().to_string(),
+                    url: format!("/contracts/{}", r.id()),
+                    body: n.body.clone(),
+                    action_data: None,
+                };
+                for sub in subs {
+                    let current = clock.now();
+                    if current >= n.expires
+                        || !repo
+                            .enabled(&lease, r.version(), &n, current.as_utc().timestamp())
+                            .await?
+                    {
+                        break;
+                    }
+                    let mut attempt = NotificationDispatch::pending(
+                        id,
+                        lease.owner,
+                        sub.id,
+                        lease.generation,
+                        checked,
+                    );
+                    repo.save_notification_dispatch(&attempt).await?;
+                    match sender.send(&sub, &message).await {
+                        Ok(code) => {
+                            attempt.mark_sent(code, clock.now());
+                            report.sent += 1;
+                        }
+                        Err(e) => {
+                            attempt.mark_failed(None, e, clock.now());
+                            report.failed += 1;
+                        }
+                    }
+                    repo.save_notification_dispatch(&attempt).await?;
+                }
+                status = if report.sent > 0 {
+                    NotificationStatus::Sent
+                } else if report.failed > 0 {
+                    available = epoch + 60;
+                    NotificationStatus::RetryWaiting
+                } else {
+                    NotificationStatus::Failed
+                };
+            }
+        }
+    }
+    repo.finish(&lease, status, available, clock.now()).await?;
+    Ok(Some(report))
+}

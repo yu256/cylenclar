@@ -32,6 +32,9 @@ impl From<DomainError> for Error {
 pub struct DayOfMonth(u8);
 
 impl DayOfMonth {
+    pub fn number(self) -> u8 {
+        self.0
+    }
     pub fn new(day: u8) -> Result<Self, Error> {
         if !(1..=31).contains(&day) {
             return Err(Error::InvalidDay);
@@ -154,7 +157,7 @@ pub enum ChargeOrigin {
 }
 
 impl ChargeOrigin {
-    fn date(self) -> LocalDate {
+    pub fn date(self) -> LocalDate {
         match self {
             Self::First(on) | Self::KnownCharge(on) => on,
         }
@@ -236,7 +239,7 @@ impl Plan {
         self.renewal
     }
 
-    fn cycle_from(&self, from: LocalDate) -> Result<u32, Error> {
+    pub(crate) fn cycle_from(&self, from: LocalDate) -> Result<u32, Error> {
         match self.billing {
             Billing::Unspecified => Ok(0),
             Billing::Once(on) => Ok(u32::from(on < from)),
@@ -247,7 +250,7 @@ impl Plan {
         }
     }
 
-    fn charge(&self, cycle: u32) -> Result<Option<Charge>, Error> {
+    pub(crate) fn charge(&self, cycle: u32) -> Result<Option<Charge>, Error> {
         let (on, source) = match (self.billing, cycle) {
             (Billing::Once(on), 0) => (on, Source::Once),
             (Billing::Once(_) | Billing::Unspecified, _) => return Ok(None),
@@ -357,7 +360,8 @@ pub enum RegularEnd {
     Through(LocalDate),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settlement {
     pub on: LocalDate,
     pub amount: Option<Money>,
@@ -393,7 +397,7 @@ pub struct Forecast<'a> {
     cancellation: Option<Cancellation>,
 }
 
-fn tomorrow(date: LocalDate) -> Result<LocalDate, Error> {
+pub fn tomorrow(date: LocalDate) -> Result<LocalDate, Error> {
     date.as_naive()
         .succ_opt()
         .map(LocalDate::new)
@@ -507,6 +511,34 @@ impl Forecast<'_> {
         Ok(result)
     }
 
+    /// Detail is bounded by count, including when charges are several years apart.
+    pub fn next_three(&self, today: LocalDate) -> Result<Charges, Error> {
+        let mut result = Charges {
+            confirmed: Vec::new(),
+            provisional: Vec::new(),
+        };
+        for cycle in (self.plan.cycle_from(today)?..).take(3) {
+            let Some(c) = self.plan.charge(cycle)?.filter(|c| self.regular_on(c.on)) else {
+                break;
+            };
+            if self
+                .cancellation
+                .is_some_and(|cancel| cancel.regular == RegularEnd::Unknown)
+            {
+                result.provisional.push(c);
+            } else {
+                result.confirmed.push(c);
+            }
+        }
+        if let Some(s) = self
+            .settlement()
+            .filter(|s| s.on >= today && result.confirmed.len() < 3)
+        {
+            result.confirmed.push(s);
+        }
+        Ok(result)
+    }
+
     pub fn next_charge(&self, today: LocalDate) -> Result<NextCharge, Error> {
         if self
             .cancellation
@@ -570,6 +602,20 @@ impl Forecast<'_> {
             }
             _ => None,
         }
+    }
+
+    pub fn next_renewal(&self, from: LocalDate) -> Result<Option<LocalDate>, Error> {
+        let Some((origin, series)) = self.renewal_series() else {
+            return Ok(None);
+        };
+        if self.cancellation.is_some() {
+            return Ok(None);
+        }
+        let on = match origin.filter(|on| *on >= from) {
+            Some(on) => on,
+            None => series.at(series.index_from(from)?)?,
+        };
+        Ok(self.active_on(on).then_some(on))
     }
 
     pub fn renewals(&self, from: LocalDate, until: LocalDate) -> Result<Vec<LocalDate>, Error> {

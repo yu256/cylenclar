@@ -2,18 +2,17 @@ import { describe, expect, test } from "vitest";
 
 import {
   buildOccurrenceDisplayGroups,
-  formatOccurrenceDisplayGroupActionState,
   formatOccurrenceDisplayGroupLabel,
   resolveOccurrenceDisplayGroupLink,
 } from "./occurrence-display";
-import type { OccurrenceActionState, OccurrenceKind } from "../api/contracts-api";
+import type { OccurrenceKind } from "../api/contracts-api";
 
 type SampleOccurrence = {
   id: string;
   contractId: string | null;
   occurrenceKind: OccurrenceKind | null;
   occursAt: string;
-  actionState: OccurrenceActionState;
+
   deepLink: string;
 };
 
@@ -27,7 +26,7 @@ function sampleOccurrence(
     contractId: "contract-1",
     occurrenceKind,
     occursAt: "2026-03-15T00:00:00Z",
-    actionState: "pending",
+
     deepLink: `/contracts/contract-1/occurrences/${id}`,
     ...overrides,
   };
@@ -108,35 +107,19 @@ describe("buildOccurrenceDisplayGroups", () => {
   });
 });
 
-describe("occurrence display helpers", () => {
-  test("formats a merged billing and renewal pair for summary views", () => {
-    const [group] = buildGroups([
-      sampleOccurrence("billing", "billing", { actionState: "paid" }),
-      sampleOccurrence("renewal", "renewal"),
-    ]);
-
-    expect(formatOccurrenceDisplayGroupLabel(group, (item) => item.occurrenceKind)).toBe(
-      "請求・更新",
-    );
-    expect(formatOccurrenceDisplayGroupActionState(group, (item) => item.actionState)).toBe(
-      "一部対応",
-    );
-    expect(
-      resolveOccurrenceDisplayGroupLink(group, {
-        getContractId: (item) => item.contractId,
-        getDeepLink: (item) => item.deepLink,
-      }),
-    ).toBe("/contracts/contract-1");
-  });
-
-  test("formats a fully processed merged pair as paid and renewed", () => {
-    const [group] = buildGroups([
-      sampleOccurrence("billing", "billing", { actionState: "paid" }),
-      sampleOccurrence("renewal", "renewal", { actionState: "renewed" }),
-    ]);
-
-    expect(formatOccurrenceDisplayGroupActionState(group, (item) => item.actionState)).toBe(
-      "支払い・更新済み",
-    );
-  });
+test("merges a renewal across an unrelated item and retains the billing row first", () => {
+  const [group, other] = buildGroups([
+    sampleOccurrence("renew", "renewal"),
+    sampleOccurrence("deadline", "cancellation_deadline"),
+    sampleOccurrence("bill", "billing"),
+  ]);
+  expect(group.items.map((i) => i.id)).toEqual(["bill", "renew"]);
+  expect(other.id).toBe("deadline");
+  expect(formatOccurrenceDisplayGroupLabel(group, (i) => i.occurrenceKind)).toBe("請求・更新");
+  expect(
+    resolveOccurrenceDisplayGroupLink(group, {
+      getContractId: (i) => i.contractId,
+      getDeepLink: (i) => i.deepLink,
+    }),
+  ).toBe("/contracts/contract-1");
 });

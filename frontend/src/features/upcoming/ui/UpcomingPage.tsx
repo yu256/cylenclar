@@ -5,7 +5,7 @@ import { CalendarClock } from "lucide-react";
 import type { UpcomingItem, UpcomingPageData } from "../api/upcoming-api";
 import {
   buildOccurrenceDisplayGroups,
-  formatOccurrenceDisplayGroupActionState,
+  money,
   formatOccurrenceDisplayGroupLabel,
   resolveOccurrenceDisplayGroupLink,
 } from "@/features/contracts";
@@ -27,7 +27,7 @@ type UpcomingDisplayItem = {
   source_type: UpcomingItem["source_type"];
   visual_kind: UpcomingItem["visual_kind"] | "billing_renewal";
   timezone_id: string;
-  utc_at: string;
+  time: UpcomingPageData["items"][number]["time"];
   action_label: string;
   deep_link: string;
   display_title: string;
@@ -55,9 +55,10 @@ function buildUpcomingDisplayItems(items: UpcomingItem[]) {
     getId: (item) => `${item.source_type}:${item.source_id}`,
     getContractId: (item) => item.contract_id,
     getOccurrenceKind: (item) => item.occurrence_kind,
-    getOccursAtKey: (item) => item.utc_at,
+    getOccursAtKey: (item) => (item.time.kind === "date" ? item.time.date : item.time.utc_at),
   }).map((group) => {
     const item = group.items[0];
+    const deadline = group.items.find((row) => row.renewal_deadline)?.renewal_deadline;
     const occurrenceLabel = item.occurrence_kind
       ? formatOccurrenceDisplayGroupLabel(group, (current) => current.occurrence_kind)
       : null;
@@ -67,30 +68,49 @@ function buildUpcomingDisplayItems(items: UpcomingItem[]) {
       source_type: item.source_type,
       visual_kind: group.kind === "billing_renewal" ? "billing_renewal" : item.visual_kind,
       timezone_id: item.timezone_id,
-      utc_at: item.utc_at,
-      action_label: formatOccurrenceDisplayGroupActionState(
-        group,
-        (current) => current.action_state,
-      ),
+      time: item.time,
+      action_label:
+        item.action_state === "completed"
+          ? "対応済み"
+          : item.action_state === "pending"
+            ? "未対応"
+            : "",
       deep_link: resolveOccurrenceDisplayGroupLink(group, {
         getContractId: (current) => current.contract_id,
         getDeepLink: (current) => current.deep_link,
       }),
-      display_title: occurrenceLabel ? `${item.title}: ${occurrenceLabel}` : item.title,
+      display_title:
+        item.title +
+        (occurrenceLabel
+          ? "　" +
+            (item.source === "settlement"
+              ? "最終精算"
+              : item.source === "once"
+                ? "単発請求"
+                : occurrenceLabel)
+          : "") +
+        (item.source ? "　" + money(item.price ?? null) : "") +
+        (deadline
+          ? "　更新の解約期限 " +
+            formatDualTimezoneLabel(deadline, item.timezone_id, detectUserTimezone())
+          : ""),
     } satisfies UpcomingDisplayItem;
   });
 }
 
 function groupByDate(items: UpcomingDisplayItem[], viewerTz: string) {
   return items.reduce<Map<string, UpcomingDisplayItem[]>>((map, item) => {
-    const key = utcToDateKeyInTimezone(item.utc_at, viewerTz);
+    const key =
+      item.time.kind === "date"
+        ? item.time.date
+        : utcToDateKeyInTimezone(item.time.utc_at, viewerTz);
     map.set(key, [...(map.get(key) ?? []), item]);
     return map;
   }, new Map<string, UpcomingDisplayItem[]>());
 }
 
 export function UpcomingPage() {
-  const { items, days } = useLoaderData<UpcomingPageData>();
+  const { issues, items, days } = useLoaderData<UpcomingPageData>();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchText, setSearchText] = useState("");
@@ -110,6 +130,9 @@ export function UpcomingPage() {
 
   return (
     <div className="space-y-6">
+      {issues.length > 0 && (
+        <p role="alert">契約を{issues.length}件読み込めません。表示は読み込めた分です。</p>
+      )}
       <Card className="app-panel">
         <CardHeader className="px-6 py-5">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
@@ -161,7 +184,7 @@ export function UpcomingPage() {
       {grouped.length === 0 ? (
         <Card className="app-panel">
           <CardContent className="px-6 py-6 text-sm text-muted-foreground">
-            この期間に予定はありません。
+            {issues.length ? "読み込めた範囲に予定はありません。" : "この期間に予定はありません。"}
           </CardContent>
         </Card>
       ) : (
@@ -190,12 +213,20 @@ export function UpcomingPage() {
                             <Badge variant={toneForUpcoming(item.visual_kind)}>
                               {item.source_type === "ordinary_event" ? "予定" : "契約"}
                             </Badge>
-                            <Badge variant="outline">{item.action_label}</Badge>
+                            {item.action_label && (
+                              <Badge variant="outline">{item.action_label}</Badge>
+                            )}
                           </div>
                           <div className="space-y-1">
                             <div className="text-sm font-semibold">{item.display_title}</div>
                             <div className="text-xs text-muted-foreground">
-                              {formatDualTimezoneLabel(item.utc_at, item.timezone_id, viewerTz)}
+                              {item.time.kind === "date"
+                                ? item.time.date
+                                : formatDualTimezoneLabel(
+                                    item.time.utc_at,
+                                    item.timezone_id,
+                                    viewerTz,
+                                  )}
                             </div>
                           </div>
                         </div>

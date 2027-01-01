@@ -1,4 +1,4 @@
-const cacheVersion = "cylenclar-v3";
+const cacheVersion = "cylenclar-v4";
 const shellCacheName = `${cacheVersion}-shell`;
 const assetCacheName = `${cacheVersion}-asset`;
 const shellAssets = [
@@ -125,7 +125,7 @@ self.addEventListener("push", (event) => {
     icon: "/app-icon-192.png",
   };
 
-  if (payload.action_data) {
+  if (payload.action_data?.source_type === "ordinary_event") {
     options.actions = [{ action: "mark_done", title: "対応済み" }];
   }
 
@@ -136,12 +136,14 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const data = event.notification.data;
 
-  if (event.action === "mark_done" && data?.action_data) {
+  if (event.action === "mark_done" && data?.action_data?.source_type === "ordinary_event") {
     event.waitUntil(markDone(data.action_data));
     return;
   }
 
-  const url = data?.url ?? "/calendar";
+  const url = data?.action_data?.contract_id
+    ? `/contracts/${data.action_data.contract_id}`
+    : (data?.url ?? "/calendar");
   event.waitUntil(
     clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
       const existingWindow = windows[0];
@@ -155,14 +157,8 @@ self.addEventListener("notificationclick", (event) => {
 });
 
 async function markDone(actionData) {
-  const { source_type, source_id, contract_id, completed_state } = actionData;
-  let url;
-  if (source_type === "ordinary_event") {
-    url = `/api/events/${source_id}/action-state`;
-  } else {
-    url = `/api/contracts/${contract_id}/occurrences/${source_id}/action-state`;
-  }
-
+  const { source_id, completed_state } = actionData;
+  const url = `/api/events/${source_id}/action-state`;
   try {
     await fetch(url, {
       method: "PATCH",

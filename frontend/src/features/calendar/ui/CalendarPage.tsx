@@ -6,7 +6,7 @@ import type { CalendarPageData, CalendarVisualKind } from "../api/calendar-api";
 import { buildCalendarDayCellModel } from "../model/calendar-day-cell";
 import {
   buildOccurrenceDisplayGroups,
-  formatOccurrenceDisplayGroupActionState,
+  money,
   formatOccurrenceDisplayGroupLabel,
   resolveOccurrenceDisplayGroupLink,
 } from "@/features/contracts";
@@ -43,7 +43,7 @@ type CalendarDisplayItem = {
   visual_kind: CalendarDisplayVisualKind;
   action_label: string;
   timezone_id: string;
-  utc_at: string;
+  time: CalendarPageData["items"][number]["time"];
   deep_link: string;
   display_title: string;
 };
@@ -106,9 +106,10 @@ function buildCalendarDisplayItems(items: CalendarPageData["items"]) {
     getId: (item) => item.calendar_item_id,
     getContractId: (item) => item.contract_id,
     getOccurrenceKind: (item) => item.occurrence_kind,
-    getOccursAtKey: (item) => item.utc_at,
+    getOccursAtKey: (item) => (item.time.kind === "date" ? item.time.date : item.time.utc_at),
   }).map((group) => {
     const item = group.items[0];
+    const deadline = group.items.find((row) => row.renewal_deadline)?.renewal_deadline;
     const occurrenceLabel = item.occurrence_kind
       ? formatOccurrenceDisplayGroupLabel(group, (current) => current.occurrence_kind)
       : null;
@@ -118,17 +119,33 @@ function buildCalendarDisplayItems(items: CalendarPageData["items"]) {
       source_type: item.source_type,
       subtitle: item.subtitle,
       visual_kind: group.kind === "billing_renewal" ? "billing_renewal" : item.visual_kind,
-      action_label: formatOccurrenceDisplayGroupActionState(
-        group,
-        (current) => current.action_state,
-      ),
+      action_label:
+        item.action_state === "completed"
+          ? "対応済み"
+          : item.action_state === "pending"
+            ? "未対応"
+            : "",
       timezone_id: item.timezone_id,
-      utc_at: item.utc_at,
+      time: item.time,
       deep_link: resolveOccurrenceDisplayGroupLink(group, {
         getContractId: (current) => current.contract_id,
         getDeepLink: (current) => current.deep_link,
       }),
-      display_title: occurrenceLabel ? `${item.title}: ${occurrenceLabel}` : item.title,
+      display_title:
+        item.title +
+        (occurrenceLabel
+          ? "　" +
+            (item.source === "settlement"
+              ? "最終精算"
+              : item.source === "once"
+                ? "単発請求"
+                : occurrenceLabel)
+          : "") +
+        (item.source ? "　" + money(item.price ?? null) : "") +
+        (deadline
+          ? "　更新の解約期限 " +
+            formatDualTimezoneLabel(deadline, item.timezone_id, detectUserTimezone())
+          : ""),
     } satisfies CalendarDisplayItem;
   });
 }
@@ -188,7 +205,7 @@ function DayDetailContent({
       {selectedItems.length === 0 ? (
         <Card className="app-panel-quiet border-dashed shadow-none">
           <CardContent className="px-5 py-5 text-sm text-muted-foreground">
-            この日に登録されている予定はありません。
+            この日に表示できる予定はありません。
           </CardContent>
         </Card>
       ) : (
@@ -200,12 +217,14 @@ function DayDetailContent({
                   <Badge className={visualMeta[item.visual_kind].badgeClassName}>
                     {visualMeta[item.visual_kind].label}
                   </Badge>
-                  <Badge variant="outline">{item.action_label}</Badge>
+                  {item.action_label && <Badge variant="outline">{item.action_label}</Badge>}
                 </div>
                 <div className="space-y-1">
                   <div className="text-sm font-semibold">{item.display_title}</div>
                   <div className="text-xs text-muted-foreground">
-                    {formatDualTimezoneLabel(item.utc_at, item.timezone_id, viewerTz)}
+                    {item.time.kind === "date"
+                      ? item.time.date
+                      : formatDualTimezoneLabel(item.time.utc_at, item.timezone_id, viewerTz)}
                   </div>
                 </div>
                 {item.subtitle ? (
@@ -221,7 +240,7 @@ function DayDetailContent({
 }
 
 export function CalendarPage() {
-  const { items, monthKey, selectedDayKey } = useLoaderData<CalendarPageData>();
+  const { issues, items, monthKey, selectedDayKey } = useLoaderData<CalendarPageData>();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -237,7 +256,10 @@ export function CalendarPage() {
 
   const itemsByDate = new Map<string, CalendarDisplayItem[]>();
   for (const item of displayItems) {
-    const dateKey = utcToDateKeyInTimezone(item.utc_at, viewerTz);
+    const dateKey =
+      item.time.kind === "date"
+        ? item.time.date
+        : utcToDateKeyInTimezone(item.time.utc_at, viewerTz);
     itemsByDate.set(dateKey, [...(itemsByDate.get(dateKey) ?? []), item]);
   }
 
@@ -252,6 +274,9 @@ export function CalendarPage() {
 
   return (
     <div className="@container/calendar-page">
+      {issues.length > 0 && (
+        <p role="alert">契約を{issues.length}件読み込めません。表示は読み込めた分です。</p>
+      )}
       <div className="grid gap-6 @6xl/calendar-page:grid-cols-[minmax(0,1fr)_23rem]">
         <div className="min-w-0 space-y-6">
           <Card className="app-panel overflow-hidden">

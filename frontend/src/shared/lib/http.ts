@@ -1,10 +1,12 @@
 export class ApiError extends Error {
   readonly status: number;
 
-  constructor(message: string, status: number) {
+  readonly issues: { path: string; code: string }[];
+  constructor(message: string, status: number, issues: { path: string; code: string }[] = []) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.issues = issues;
   }
 }
 
@@ -48,14 +50,17 @@ export async function requestJson<T>(
       .json()
       .catch(() => ({ error: `Request failed with status ${response.status}` }))) as {
       error?: string;
+      issues?: { path: string; code: string }[];
     };
 
     throw new ApiError(
       errorBody.error ?? `Request failed with status ${response.status}`,
       response.status,
+      errorBody.issues,
     );
   }
 
+  if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
 }
 
