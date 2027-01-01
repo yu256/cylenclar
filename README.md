@@ -57,47 +57,38 @@ pnpm verify
 | `pnpm check` | Oxlint で型検査と lint を実行し、Clippy で Rust のコードを検査 |
 | `pnpm test` | Vitest と Rust のテストを実行 |
 | `pnpm verify` | `fmt:check`、`check`、`test` を順に実行 |
-| `pnpm build` | Pages と Worker の配信用ファイルを生成（`pnpm install --frozen-lockfile` と `CYLENCLAR_D1_ID` の設定が必要） |
+| `pnpm build` | フロントと API の Worker をビルド（[本番環境への反映](#本番環境への反映)の環境変数が必要） |
 | `pnpm --dir frontend generate:holidays` | 2020〜2050 年の祝日データを再生成 |
 
 依存関係を更新するときは、公開から 7 日以上経過したバージョンを選びます。Cargo のコマンドは `backend/.cargo/config.toml` が読み込まれるよう、`backend` 以下で実行してください。
 
 ## デプロイ
 
-Cloudflare Pages でフロントエンドを配信し、非公開の Worker `cylenclar-api` で API を提供します。予定と契約は D1 に保存し、通知の配信には Cloudflare Queues を使います。
+フロントエンドの Worker `cylenclar` は Workers Static Assets から画面を配信します。`/api` と `/api/*` は Cloudflare Access の JWT を検証してから、サービスバインディング `API` 経由で非公開の Rust Worker `cylenclar-api` に転送します。予定と契約は D1 に保存し、通知の配信には Cloudflare Queues を使います。
 
-[開発環境の前提条件](#前提条件)を満たしたうえで、依存関係をすべてインストールし、cf CLI と Wrangler で同じ Cloudflare アカウントにログインします。
+[開発環境の前提条件](#前提条件)に加えて、Cloudflare で管理する独自ドメインを用意します。両方の Worker で `workers.dev` とプレビュー URL を無効にしています。
 
 ```bash
 pnpm install --frozen-lockfile
 backend/worker/node_modules/.bin/cf auth login
-pnpm --dir frontend exec wrangler login
 ```
 
 設定済みの環境を更新する場合は、[本番環境への反映](#本番環境への反映)に進んでください。
 
 ### 初回のセットアップ
 
-D1、Queue、Pages プロジェクトを作成します。Worker の設定は D1 の UUID を必要とするため、作成時はリポジトリのルートから cf CLI を実行します。
+新規環境でのみ D1 と Queue を作成します。D1 の作成結果に表示される UUID は本番用のビルドとマイグレーションで使います。
 
 ```bash
 backend/worker/node_modules/.bin/cf d1 create --name cylenclar-db
 backend/worker/node_modules/.bin/cf queues create --queue-name cylenclar-notifications
-pnpm --dir frontend exec wrangler pages project create cylenclar --production-branch main
 ```
-
-D1 の作成結果に表示される UUID を控えてください。本番用のビルドとマイグレーションで使います。
 
 ### Cloudflare Access の設定
 
-[Cloudflare Access](https://one.dash.cloudflare.com) で Pages の配信ドメインを保護し、利用を許可するユーザーを指定します。Pages プロジェクトの本番環境に次の環境変数を設定します。
+デプロイ前に [Cloudflare Access](https://one.dash.cloudflare.com) で配信先のホスト名全体を保護し、利用を許可するユーザーを指定します。署名方式は RS256 を使います。API の利用者 ID には検証済みの JWT の `sub` を使います。
 
-| 環境変数 | 値 |
-|---|---|
-| `CLOUDFLARE_ACCESS_DOMAIN` | チームのドメイン（`https://<team>.cloudflareaccess.com`） |
-| `CLOUDFLARE_ACCESS_AUD` | Access アプリケーションの Audience タグ |
-
-Pages Functions が Access の JWT を検証し、利用者の `sub` を `x-authenticated-user-id` ヘッダーに設定して、サービスバインディング `API` 経由で Worker に転送します。
+Pages から移行する場合は既存の D1、Queue、Access アプリケーションを引き継ぎます。`pages.dev` の URL は Workers に移せません。既存の独自ドメインを使う場合は、切り替え時に Pages 側の割り当てを解除してから Worker に割り当てます。ホスト名が変わる場合は Access の対象に新しいホスト名を追加し、新しい URL で通知先のブラウザを再登録してください。
 
 ### Web Push の設定（任意）
 
@@ -132,16 +123,17 @@ Worker の初回デプロイ後に、Cloudflare のダッシュボードで `cyl
 
 ### 本番環境への反映
 
-配信するコミットをチェックアウトし、作業ツリーに意図しない変更がないことを確認してください。次の例では Pages の本番ブランチを `main` としています。引数は配信先のブランチ名です。ビルドには現在の作業ツリーを使います。
+配信するコミットをチェックアウトし、作業ツリーに意図しない変更がないことを確認します。以下の値を本番環境に合わせて設定します。`CYLENCLAR_HOSTNAME` には URL のホスト名だけを、`CLOUDFLARE_ACCESS_AUD` には Access アプリケーションの Audience タグを指定してください。
 
 ```bash
 export CYLENCLAR_D1_ID='<本番の D1 の UUID>'
-pnpm run deploy:production main
+export CYLENCLAR_HOSTNAME='calendar.example.com'
+export CLOUDFLARE_ACCESS_DOMAIN='https://<team>.cloudflareaccess.com'
+export CLOUDFLARE_ACCESS_AUD='<Audience タグ>'
+pnpm run deploy:production
 ```
 
-このコマンドは毎回ビルドし、生成された Worker の設定にある D1 の UUID と `CYLENCLAR_D1_ID` を照合してから、Worker のデプロイをドライランします。ビルドが失敗した場合や UUID が一致しない場合は、そこで停止します。
-
-表示された UUID を Cloudflare ダッシュボードの本番 D1 と照合し、Pages のブランチ名も確認してください。**`deploy` と入力すると本番環境を変更します。** UUID を再照合し、D1 のマイグレーション、Worker のデプロイ、Pages の配信の順に実行します。
+両方の Worker をビルドし、配信先と認証設定を照合してからドライランします。表示された D1 の UUID と配信先のホスト名を確認してください。**`deploy` と入力すると本番環境を変更します。** 設定を再照合し、D1 のマイグレーション、API、フロントエンドの順に反映します。
 
 設定を変更する場合は、何も入力せず Enter キーを押して中止し、設定後にコマンドを実行し直してください。
 

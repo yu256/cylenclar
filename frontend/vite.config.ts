@@ -1,3 +1,4 @@
+import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -6,8 +7,8 @@ import path from "node:path";
 const apiProxyTarget = process.env.VITE_API_PROXY_TARGET;
 const localUserId = process.env.CYLENCLAR_DEV_USER_ID;
 
-export default defineConfig({
-  plugins: [react(), tailwindcss()],
+export default defineConfig(({ command, isPreview }) => ({
+  plugins: [react(), tailwindcss(), (command === "build" || isPreview) && cloudflare()],
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
@@ -26,4 +27,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));
