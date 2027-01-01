@@ -95,6 +95,15 @@ backend/worker/node_modules/.bin/cf queues create --queue-name cylenclar-notific
 
 Pages から移行する場合は既存の D1、Queue、Access アプリケーションを引き継ぎます。`pages.dev` の URL は Workers に移せません。既存の独自ドメインを使う場合は、切り替え時に Pages 側の割り当てを解除してから Worker に割り当てます。ホスト名が変わる場合は Access の対象に新しいホスト名を追加し、新しい URL で通知先のブラウザを再登録してください。
 
+### パスキーでログインする（任意）
+
+Cloudflare Access で[パスキー](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/passkeys/)を有効にすると、毎回メールで確認コードを受け取らずにログインできます。アプリの再デプロイは不要です。
+
+1. Cloudflare Zero Trust の **Integrations → Identity providers** で、一覧に **Passkeys** がなければ追加します。登録済みの端末で認証画面を自動的に開くには、**Automatically prompt on the login page** を有効にします。
+2. **Access controls → Applications** で Cylenclar のアプリケーションを編集し、**Login methods** で **Passkeys** と **One-time PIN** を選んで保存します。端末の紛失時にもメールでログインできるように、One-time PIN を残します。
+
+初めて登録するときは、Cylenclar のログイン画面で **Sign in with a passkey → Don't have a passkey? Set one up** を選びます。普段使っているメールアドレスで本人確認を済ませ、パスキーに名前を付けて **Add passkey** を選び、端末の案内に従って保存します。
+
 ### Web Push の設定（任意）
 
 VAPID 鍵ペアがない場合だけ、次のコマンドで生成します。秘密鍵はホームディレクトリの `cylenclar-vapid.pem` に保存します。同名のファイルがある場合は上書きせずに終了します。
