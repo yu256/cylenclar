@@ -80,14 +80,20 @@ export function Forecast({
 }) {
   const c = s.next_charge;
   const related = c.kind === "scheduled" ? c.related_deadline : null;
+  const deadlineDay = (at: string) =>
+    utcToDateKeyInTimezone(
+      s.day_ends.includes(at) ? new Date(Date.parse(at) - 1).toISOString() : at,
+      s.zone,
+    );
   const format = (at: string) => {
     const viewer = detectUserTimezone();
-    const exact = formatDualTimezoneLabel(at, s.zone, viewer);
+    const exact = formatDualTimezoneLabel(at, s.zone, viewer, true);
     if (!s.day_ends.includes(at)) return exact;
-    const last = utcToDateKeyInTimezone(new Date(Date.parse(at) - 1).toISOString(), s.zone);
+    const last = deadlineDay(at);
     return last + "まで" + (viewer === s.zone ? "" : "（" + exact + "）");
   };
   const expired = (at: string) => Date.parse(at) <= Date.parse(s.as_of);
+  const planned = s.cancel_on;
   const near =
     related &&
     (detail || s.cancel_on || Date.parse(related.at) - Date.parse(s.as_of) <= 3 * 86400000);
@@ -114,15 +120,19 @@ export function Forecast({
         </p>
       )}
       {detail?.terms.trial && <p>無料期間の最終日　{detail.terms.trial.last_day}</p>}
-      {s.cancel_on && related && s.cancel_on > utcToDateKeyInTimezone(related.at, s.zone) && (
-        <p className="text-destructive">この予定日では今回の解約期限を過ぎます。</p>
-      )}
+      {planned &&
+        planned >= s.local_today &&
+        [related?.at, s.renewal_deadline, s.next_deadline].some(
+          (at) => at && (planned > deadlineDay(at) || (expired(at) && planned === deadlineDay(at))),
+        ) && <p className="text-destructive">この予定日では解約期限に間に合いません。</p>}
       {s.cancel_on && (
         <p className="font-medium">
           {s.cancel_on < s.local_today ? "解約予定を確認　" : "解約予定　"}
           {s.cancel_on}
           {s.plan_notice && (
-            <span className="block text-xs">お知らせ　{format(s.plan_notice)}</span>
+            <span className="block text-xs">
+              お知らせ　{formatDualTimezoneLabel(s.plan_notice, s.zone, detectUserTimezone(), true)}
+            </span>
           )}
         </p>
       )}
@@ -176,6 +186,18 @@ export function Forecast({
                 </div>
               ))}
             </div>
+          )}
+          {detail.check_remaining_at && (
+            <p>
+              残る請求の確認通知　
+              {formatDualTimezoneLabel(
+                detail.check_remaining_at,
+                s.zone,
+                detectUserTimezone(),
+                true,
+              )}
+              から
+            </p>
           )}
           {detail.reference_charges.map((row) => (
             <p key={row.on} className="text-muted-foreground">

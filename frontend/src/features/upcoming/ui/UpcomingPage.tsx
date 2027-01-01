@@ -92,7 +92,7 @@ function buildUpcomingDisplayItems(items: UpcomingItem[]) {
         (item.source ? "　" + money(item.price ?? null) : "") +
         (deadline
           ? "　更新の解約期限 " +
-            formatDualTimezoneLabel(deadline, item.timezone_id, detectUserTimezone())
+            formatDualTimezoneLabel(deadline, item.timezone_id, detectUserTimezone(), true)
           : ""),
     } satisfies UpcomingDisplayItem;
   });

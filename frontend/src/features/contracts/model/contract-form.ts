@@ -247,32 +247,27 @@ export function same(a: unknown, b: unknown): boolean {
   );
 }
 
-export function reconcile(
-  current: Detail,
-  old: Detail | null,
-  preview: Detail | null,
-  title: string,
-  notes: string,
-) {
+export function reconcile(current: Detail, old: Detail | null, writeId: string) {
+  if (current.version === (old?.version ?? 0) + 1 && current.write_id === writeId) return "saved";
   if (
     old &&
     current.version === old.version &&
     current.summary.local_today === old.summary.local_today
   )
     return "retry";
-  if (
-    preview &&
-    current.version === (old?.version ?? 0) + 1 &&
-    current.title === title.trim() &&
-    current.notes === (notes.trim() || null) &&
-    same(current.terms, preview.terms) &&
-    same(current.cancellation, preview.cancellation) &&
-    current.summary.state === preview.summary.state &&
-    current.summary.cancel_on === preview.summary.cancel_on &&
-    current.summary.paused_since === preview.summary.paused_since
-  )
-    return "saved";
   return "conflict";
+}
+
+export function moveFirst(d: Draft, on: string): Partial<Draft> {
+  // A separate first renewal may be fixed by the provider even when the trial moves.
+  const separate = d.separate && d.following !== on;
+  return {
+    first: true,
+    frequency: "recurring",
+    on,
+    separate,
+    following: d.following > on ? d.following : "",
+  };
 }
 
 export function changedFields(old: Detail, current: Detail) {
@@ -293,4 +288,26 @@ export function changedFields(old: Detail, current: Detail) {
     ["基準日", old.summary.local_today, current.summary.local_today],
   ];
   return fields.filter(([, before, after]) => !same(before, after)).map(([name]) => name);
+}
+
+export function fieldForIssue(path: string, d: Draft) {
+  const limited = /limited\[(\d+)\]/.exec(path);
+  if (limited) return (path.endsWith("cycles") ? "cycles" : "price") + limited[1];
+  if (path.includes("settlement")) return path.endsWith("amount") ? "amount" : "settleOn";
+  if (path.includes("pricing")) return "price";
+  if (path.includes("renewal.cadence")) return "renewCycle.every";
+  if (path.includes("renewal.first")) return "renewOn";
+  if (path.endsWith("following.first")) return "following";
+  if (path.endsWith(".every")) return "cycle.every";
+  if (path.includes("trial.deadline"))
+    return d.trialLimit === "before_end" ? "trialHours" : "trialAt";
+  if (path.includes("deadline")) {
+    if (d.limit === "absolute") return "at";
+    if (path.endsWith("target_month")) return "target";
+    return path.endsWith("time") ? "time" : "days";
+  }
+  if (path.endsWith("service_end")) return "end";
+  if (path.includes("regular")) return "through";
+  if (path.endsWith(".title")) return "title";
+  return "on";
 }

@@ -3,7 +3,7 @@ use cylenclar_application::ApplicationError as App;
 use serde::Deserialize;
 
 pub(super) const SELECT:&str="SELECT c.id,c.owner_id,c.title,c.notes,c.state,c.pricing_schedule,c.created_at,c.updated_at,c.recurring_notice_enabled,
-t.id terms_id,t.contract_id,t.owner_id terms_owner,t.version,t.timezone_id,t.schedule_config,
+t.id terms_id,t.write_id,t.contract_id,t.owner_id terms_owner,t.version,t.timezone_id,t.schedule_config,
 t.service_start_at,t.service_end_at,t.free_trial_end_at,t.cancellation_scheduled_at,t.paused_since,t.cancellation_json
 FROM contracts c LEFT JOIN contract_terms t ON t.contract_id=c.id AND t.owner_id=c.owner_id";
 
@@ -19,6 +19,7 @@ pub(super) struct StoredContractRow {
     updated_at: String,
     recurring_notice_enabled: i64,
     terms_id: Option<String>,
+    write_id: Option<String>,
     contract_id: Option<String>,
     terms_owner: Option<String>,
     version: Option<i64>,
@@ -101,6 +102,7 @@ impl StoredContractRow {
             owner: self.owner_id.parse().ok()?,
             terms_id: self.terms_id?.parse().ok()?,
             version: self.version?.try_into().ok()?,
+            write_id: self.write_id.map(|s| s.parse()).transpose().ok()?,
             created: UtcDateTime::parse(&self.created_at).ok()?,
             updated: UtcDateTime::parse(&self.updated_at).ok()?,
             title: Title::parse(Trimmed(self.title), EntityKind::Contract).ok()?,
@@ -155,9 +157,9 @@ struct Saved {
 const CREATE:&str="INSERT INTO contracts(id,owner_id,title,notes,state,pricing_schedule,updated_at,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)";
 const UPDATE:&str="UPDATE contracts SET title=?3,notes=?4,state=?5,pricing_schedule=?6,updated_at=?7
  WHERE id=?1 AND owner_id=?2 AND EXISTS (SELECT 1 FROM contract_terms WHERE contract_id=?1 AND owner_id=?2 AND version=?8)";
-const CREATE_TERMS:&str="INSERT INTO contract_terms(contract_id,owner_id,timezone_id,schedule_config,service_start_at,free_trial_end_at,service_end_at,cancellation_scheduled_at,paused_since,cancellation_json,updated_at,refresh_at,id,version)
- VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,1) RETURNING version";
-const UPDATE_TERMS:&str="UPDATE contract_terms SET timezone_id=?3,schedule_config=?4,service_start_at=?5,free_trial_end_at=?6,service_end_at=?7,cancellation_scheduled_at=?8,paused_since=?9,cancellation_json=?10,updated_at=?11,refresh_at=?12,version=version+1
+const CREATE_TERMS:&str="INSERT INTO contract_terms(contract_id,owner_id,timezone_id,schedule_config,service_start_at,free_trial_end_at,service_end_at,cancellation_scheduled_at,paused_since,cancellation_json,updated_at,refresh_at,id,version,write_id)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,1,?14) RETURNING version";
+const UPDATE_TERMS:&str="UPDATE contract_terms SET timezone_id=?3,schedule_config=?4,service_start_at=?5,free_trial_end_at=?6,service_end_at=?7,cancellation_scheduled_at=?8,paused_since=?9,cancellation_json=?10,updated_at=?11,refresh_at=?12,write_id=?14,version=version+1
  WHERE contract_id=?1 AND owner_id=?2 AND version=?13 AND EXISTS (SELECT 1 FROM contracts WHERE id=?1 AND owner_id=?2) RETURNING version";
 impl D1Repository {
     async fn miss(&self, owner: UserId, id: ContractId) -> Result<(), App> {
@@ -226,6 +228,7 @@ impl ContractRecordWriter for D1Repository {
             } else {
                 to_js(&expected)?
             },
+            to_js(&r.write_id())?,
         ];
         let batch = vec![
             self.prepare_statement(if create { CREATE } else { UPDATE }, &parent)?,

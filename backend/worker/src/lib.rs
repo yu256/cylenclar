@@ -577,7 +577,17 @@ async fn route_request(
 async fn run_scheduled(env: Env) -> Result<()> {
     let repository = D1Repository::new(env.d1("DB")?);
     let clock = SystemClock;
-    let (auto_complete_report, jobs) = notifications::claim_scheduled_jobs(&repository, &clock)
+    // Deliver each source independently so a failed read cannot strand the other source's jobs.
+    let events = run_event_jobs(&env, &repository, &clock).await;
+    let contracts = cylenclar_application::notices::refresh(&repository, clock.now())
+        .await
+        .map_err(worker_error)?;
+    deliver_jobs(&env, &repository, &clock, contracts).await?;
+    events
+}
+
+async fn run_event_jobs(env: &Env, repository: &D1Repository, clock: &SystemClock) -> Result<()> {
+    let (auto_complete_report, jobs) = notifications::claim_event_jobs(repository, clock)
         .await
         .map_err(worker_error)?;
     if auto_complete_report.completed_events > 0 {
@@ -586,6 +596,15 @@ async fn run_scheduled(env: Env) -> Result<()> {
             auto_complete_report.completed_events
         );
     }
+    deliver_jobs(env, repository, clock, jobs).await
+}
+
+async fn deliver_jobs(
+    env: &Env,
+    repository: &D1Repository,
+    clock: &SystemClock,
+    jobs: Vec<NotificationJob>,
+) -> Result<()> {
     if jobs.is_empty() {
         return Ok(());
     }
@@ -598,10 +617,10 @@ async fn run_scheduled(env: Env) -> Result<()> {
             Ok(())
         }
         Err(_) => {
-            let sender = WorkerPushSender::from_env(&env);
+            let sender = WorkerPushSender::from_env(env);
             for job in jobs {
                 let report: DispatchReport =
-                    notifications::dispatch(&repository, &clock, job.target_id, &sender)
+                    notifications::dispatch(repository, clock, job.target_id, &sender)
                         .await
                         .map_err(worker_error)?;
                 console_log!(

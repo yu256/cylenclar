@@ -289,13 +289,19 @@ impl From<&Terms> for TermsInput {
     }
 }
 pub fn terms(v: &Value, purpose: Purpose, path: &str) -> Result<Terms> {
-    for section in ["billing.following", "renewal"] {
-        let cadence = &v.pointer(&format!("/{}/cadence", section.replace('.', "/")));
+    validate_cadences(v, path)?;
+    build_terms(parse(v, path)?, purpose, path)
+}
+
+// Internally tagged enums lose the nested path when serde buffers their payload.
+pub fn validate_cadences(v: &Value, path: &str) -> Result<()> {
+    for section in ["billing.following.cadence", "renewal.cadence", "cadence"] {
+        let cadence = v.pointer(&format!("/{}", section.replace('.', "/")));
         if let Some(c) = cadence {
-            parse::<NonZeroU32>(&c["every"], &format!("{path}.{section}.cadence.every"))?;
+            parse::<NonZeroU32>(&c["every"], &format!("{path}.{section}.every"))?;
         }
     }
-    build_terms(parse(v, path)?, purpose, path)
+    Ok(())
 }
 pub fn correct_terms(old: &Terms, changes: &serde_json::Map<String, Value>) -> Result<Terms> {
     let mut input = TermsInput::from(old);

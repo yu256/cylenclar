@@ -70,6 +70,7 @@ pub struct ContractRecord {
     owner: UserId,
     terms_id: ContractTermsId,
     version: u32,
+    write_id: Option<uuid::Uuid>,
     created: UtcDateTime,
     updated: UtcDateTime,
     title: Title,
@@ -84,6 +85,7 @@ pub struct Stored {
     pub owner: UserId,
     pub terms_id: ContractTermsId,
     pub version: u32,
+    pub write_id: Option<uuid::Uuid>,
     pub created: UtcDateTime,
     pub updated: UtcDateTime,
     pub title: Title,
@@ -247,6 +249,7 @@ impl ContractRecord {
             created: s.created,
             updated: s.updated,
             version: s.version,
+            write_id: s.write_id,
             title: s.title,
             notes: s.notes,
             terms: s.terms,
@@ -267,6 +270,7 @@ impl ContractRecord {
             owner,
             terms_id: ContractTermsId::new(),
             version: 1,
+            write_id: None,
             created: now,
             updated: now,
             title,
@@ -287,6 +291,13 @@ impl ContractRecord {
     }
     pub fn terms_id(&self) -> ContractTermsId {
         self.terms_id
+    }
+    pub fn write_id(&self) -> Option<uuid::Uuid> {
+        self.write_id
+    }
+    pub fn with_write_id(mut self, id: Option<uuid::Uuid>) -> Self {
+        self.write_id = id;
+        self
     }
     pub fn version(&self) -> u32 {
         self.version
@@ -561,6 +572,7 @@ impl ContractRecord {
             _ => return Err(Invalid::Transition),
         };
         candidate.terms.validate(candidate.state, now)?;
+        candidate.write_id = None;
         candidate.updated = now;
         candidate.version = self.version.checked_add(1).ok_or(Invalid::Conflict)?;
         Ok(candidate)

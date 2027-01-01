@@ -1,3 +1,4 @@
+import { Button } from "@/shared/ui/button";
 import { useState } from "react";
 import { money, type Detail, type Regular, type Money, type Charge } from "../api/contracts-api";
 import {
@@ -27,13 +28,32 @@ export const actions = {
   delete: "契約を削除",
 };
 export type Action = keyof typeof actions;
-export function useRemaining(old: Detail | null, action: Action) {
+export function useRemaining(old: Detail | null, action: Action, preview: Detail | null) {
   const [last, setLast] = useState(
     old?.cancellation?.last_service_day ?? old?.terms.service_end ?? "",
   );
-  const [regular, setRegular] = useState<Regular["kind"]>(
-    old?.cancellation?.regular.kind ?? "unknown",
+  const [choice, setRegular] = useState<Regular["kind"] | undefined>(
+    old?.cancellation?.regular.kind,
   );
+  const propose =
+    action === "cancel" &&
+    !!last &&
+    old?.summary.state === "active" &&
+    old.terms.billing.kind !== "unspecified" &&
+    !choice;
+  const regular = choice ?? (propose ? "until_service_end" : "unknown");
+  const lastRows = preview?.last_charges ?? [];
+  const dates = [
+    ...new Set(
+      [...(old?.charges ?? []), ...(preview?.reference_charges ?? []), ...lastRows]
+        .filter((c) => c.source !== "settlement")
+        .map((c) => c.on),
+    ),
+  ].sort();
+  function throughDate(on?: string) {
+    if (on) setThrough(on);
+    setRegular(on ? "through" : "none");
+  }
   const [through, setThrough] = useState(
     old?.cancellation?.regular.kind === "through"
       ? old.cancellation.regular.on
@@ -50,7 +70,12 @@ export function useRemaining(old: Detail | null, action: Action) {
   );
   const [editRemaining, setEditRemaining] = useState(false);
   const settlementForm = action === "cancel" || action === "correct_remaining" || editRemaining;
-  function remainingFields() {
+  function remainingFields(previewing: boolean) {
+    if (!previewing && propose && !(settle && replace))
+      throw new FieldError(
+        "regular",
+        "最終利用日までの予測を確認し、残る通常請求を選んでください。",
+      );
     return {
       ...(!editRemaining ? { last_service_day: last || null } : {}),
       regular:
@@ -95,17 +120,53 @@ export function useRemaining(old: Detail | null, action: Action) {
               />
             )}
             {!(settle && replace) && (
-              <Choice
-                label="残る通常請求"
-                value={regular}
-                set={setRegular}
-                options={{
-                  unknown: "未確認",
-                  none: "なし",
-                  until_service_end: "最終利用日当日まで",
-                  through: "最後の請求日を指定",
-                }}
-              />
+              <>
+                {propose && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    name="regular"
+                    onClick={() => setRegular("until_service_end")}
+                  >
+                    予測どおり最終利用日まで含める
+                  </Button>
+                )}
+                <Choice
+                  label={propose ? "残る通常請求（予測）" : "残る通常請求"}
+                  value={regular}
+                  set={(v: Regular["kind"]) => setRegular(v)}
+                  options={{
+                    unknown: "未確認",
+                    none: "なし",
+                    until_service_end: "最終利用日当日まで",
+                    through: "最後の請求日を指定",
+                  }}
+                />
+                {regular === "until_service_end" && last && lastRows.at(-1)?.on === last && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => throughDate(lastRows.at(-2)?.on)}
+                  >
+                    {last}の請求を除く
+                  </Button>
+                )}
+                {dates.length > 0 && (
+                  <details>
+                    <summary>最後の通常請求を選ぶ</summary>
+                    {dates.map((day) => (
+                      <Button
+                        key={day}
+                        type="button"
+                        variant="outline"
+                        onClick={() => throughDate(day)}
+                      >
+                        {day}まで
+                      </Button>
+                    ))}
+                  </details>
+                )}
+              </>
             )}
             {!(settle && replace) && regular === "through" && (
               <Field

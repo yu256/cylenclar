@@ -397,7 +397,8 @@ impl D1Repository {
             .query_many::<NotificationTargetRow>(
                 "SELECT id, owner_id, source_type, source_id, notification_kind, scheduled_local_at, timezone_id, scheduled_utc_at, status, claim_token, claim_until_utc_at, attempt_count, dedupe_key, last_error, created_at, updated_at
                  FROM notification_targets
-                 WHERE source_type='ordinary_event' AND status IN ('pending', 'retry_waiting') AND scheduled_utc_at <= ?
+                 WHERE source_type='ordinary_event' AND scheduled_utc_at <= ?1
+                   AND (status IN ('pending', 'retry_waiting') OR (status='claimed' AND julianday(claim_until_utc_at)<=julianday(?1)))
                  ORDER BY scheduled_utc_at
                  LIMIT ?",
                 &[to_js(&due_before)?, to_js(&(limit as u32))?],

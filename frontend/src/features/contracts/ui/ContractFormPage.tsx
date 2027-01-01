@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useLoaderData, useNavigate, useSearchParams } from "react-router";
+import { Link, useRevalidator, useLoaderData, useNavigate, useSearchParams } from "react-router";
 import { getContract, money, occurrences, type Charge, type Detail } from "../api/contracts-api";
 import {
   asMoney,
   build,
   draft,
   FieldError,
+  fieldForIssue,
   plusDays,
   required,
   reconcile,
@@ -41,6 +42,7 @@ function explain(e: unknown) {
         date_out_of_range: "日付の範囲を超えています。間隔を確認してください。",
         requires_recurrence: "限定料金には繰り返し請求が必要です。",
         requires_renewal: "更新日を指定するか、期限の基準を変更してください。",
+        positive_integer: "1以上の整数を入力してください。",
         invalid_amount: "金額を確認してください。",
         confirmation_required: "精算の削除を確認してください。",
         invalid_month: "対象月は月・年の周期で指定してください。",
@@ -92,7 +94,12 @@ function History({ detail }: { detail: Detail }) {
             <span>
               {row.time.kind === "date"
                 ? row.time.date
-                : formatDualTimezoneLabel(row.time.utc_at, row.time.zone, detectUserTimezone())}
+                : formatDualTimezoneLabel(
+                    row.time.utc_at,
+                    row.time.zone,
+                    detectUserTimezone(),
+                    true,
+                  )}
             </span>
             <span>
               {row.source === "settlement"
@@ -104,7 +111,7 @@ function History({ detail }: { detail: Detail }) {
               {deadline && (
                 <span>
                   　更新の解約期限{" "}
-                  {formatDualTimezoneLabel(deadline, row.timezone_id, detectUserTimezone())}
+                  {formatDualTimezoneLabel(deadline, row.timezone_id, detectUserTimezone(), true)}
                 </span>
               )}
             </span>
@@ -128,7 +135,7 @@ function ContractScreen({ record, date }: { record: Detail | null; date: string 
   const [editing, setEditing] = useState<Action | null>(record ? null : "create");
   const [selected, setSelected] = useState<Charge>();
   const [base, setBase] = useState(record);
-  const [notice, setNotice] = useState(record?.recurring_notice_enabled ?? true);
+  const { revalidate } = useRevalidator();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useRefresh(record ? [record.summary] : [], !editing);
@@ -160,19 +167,14 @@ function ContractScreen({ record, date }: { record: Detail | null; date: string 
     setBusy(true);
     setError("");
     try {
-      const response = await requestJson<{ enabled: boolean }>(
-        "/contracts/" + current.id + "/recurring-notice",
-        { method: "PUT", body: JSON.stringify({ enabled }) },
-      );
-      setNotice(response.enabled);
+      await requestJson<{ enabled: boolean }>("/contracts/" + current.id + "/recurring-notice", {
+        method: "PUT",
+        body: JSON.stringify({ enabled }),
+      });
     } catch (e) {
-      try {
-        setNotice((await getContract(current.id)).recurring_notice_enabled);
-      } catch {
-        setError("設定の保存結果を確認できません。");
-      }
-      if (e instanceof ApiError) setError(explain(e));
+      setError(explain(e));
     } finally {
+      await revalidate();
       setBusy(false);
     }
   }
@@ -234,7 +236,7 @@ function ContractScreen({ record, date }: { record: Detail | null; date: string 
               <label className="flex items-center justify-between gap-3">
                 この契約の定期請求を知らせる
                 <Switch
-                  checked={notice}
+                  checked={record.recurring_notice_enabled}
                   disabled={busy}
                   onCheckedChange={(v) => void toggle(record, v)}
                 />
@@ -281,8 +283,8 @@ function Editor({
   const schedule = useSchedule(old, action, selected, d, patch);
   const [keepToday, setKeepToday] = useState(true);
   const [remove, setRemove] = useState(false);
-  const remaining = useRemaining(old, action);
   const [preview, setPreview] = useState<Detail | null>(null);
+  const remaining = useRemaining(old, action, preview);
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [server, setServer] = useState("");
@@ -306,7 +308,7 @@ function Editor({
         previewing,
       );
       if (remaining.editing && result.command.changes)
-        Object.assign(result.command.changes, remaining.command());
+        Object.assign(result.command.changes, remaining.command(previewing));
       return {
         body: { ...base, command: result.command },
         warnings: result.omitted,
@@ -318,7 +320,7 @@ function Editor({
     if (action === "pause" && due) cmd.keep_today = keepToday;
     if (future) Object.assign(cmd, schedule.command());
     if (action === "cancel" || action === "correct_remaining")
-      Object.assign(cmd, remaining.command());
+      Object.assign(cmd, remaining.command(previewing));
     if (action === "clear_cancellation") cmd.remove_settlement = remove;
     return { body: { ...base, command: cmd }, warnings: [], errors: {} };
   }
@@ -384,6 +386,7 @@ function Editor({
     }
     setBusy(true);
     const path = "/contracts/" + id;
+    const writeId = crypto.randomUUID();
     try {
       if (action === "delete") {
         await requestJson(path, {
@@ -395,7 +398,7 @@ function Editor({
       }
       await requestJson<Detail>(old ? path : "/contracts", {
         method: old ? "PATCH" : "POST",
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, write_id: writeId }),
       });
       await navigate(path, { replace: true });
       close();
@@ -403,39 +406,14 @@ function Editor({
       if (e instanceof ApiError && e.status === 422) {
         setError(explain(e));
         const path = e.issues[0]?.path ?? "";
-        const limited = /limited\[(\d+)\]/.exec(path);
-        const field = limited
-          ? (path.endsWith("cycles") ? "cycles" : "price") + limited[1]
-          : path.includes("renewal.cadence")
-            ? "renewCycle.every"
-            : path.includes("settlement.amount")
-              ? "amount"
-              : path.endsWith("amount")
-                ? "price"
-                : path.includes("every")
-                  ? "cycle.every"
-                  : path.includes("settlement")
-                    ? "settleOn"
-                    : path.includes("trial.deadline")
-                      ? "trialAt"
-                      : path.includes("deadline")
-                        ? "at"
-                        : path.includes("regular")
-                          ? "through"
-                          : "on";
+        const field = fieldForIssue(path, d);
         setFieldErrors({ [field]: explain(e) });
         focus(field);
       } else {
         setError("保存結果を確認しています。");
         try {
           const current = await getContract(id);
-          const result = reconcile(
-            current,
-            old,
-            action === "delete" ? null : preview,
-            d.title,
-            d.notes,
-          );
+          const result = reconcile(current, old, writeId);
           if (result === "retry" && !(e instanceof ApiError && e.status === 409)) {
             setError("変更は保存されていません。入力内容を確認してもう一度保存してください。");
             return;

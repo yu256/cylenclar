@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import type { Money } from "../api/contracts-api";
-import { plusDays, type Draft, type Period } from "../model/contract-form";
+import { moveFirst, plusDays, type Draft, type Period } from "../model/contract-form";
 import { Input } from "@/shared/ui/input";
 import { Button } from "@/shared/ui/button";
 import { CurrencyCombobox } from "@/shared/ui/currency-combobox";
@@ -281,26 +281,18 @@ export function TermsFields({
             set={(last) =>
               patch({
                 last,
-                ...(!keep && d.frequency === "recurring"
-                  ? { on: plusDays(last, 1), first: true }
-                  : {}),
+                ...(!keep && d.frequency === "recurring" ? moveFirst(d, plusDays(last, 1)) : {}),
               })
             }
           />
-          {suggest && keep && (
+          {suggest && keep && (!d.on || d.on <= d.last) && (
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={() => {
                 setKeep(false);
-                patch({
-                  first: true,
-                  on: suggest,
-                  separate: false,
-                  frequency: "recurring",
-                  cycle: { ...d.cycle, day: "", month: "" },
-                });
+                patch(moveFirst(d, suggest));
               }}
             >
               初回も{suggest}に変更

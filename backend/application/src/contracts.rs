@@ -54,14 +54,14 @@ enum Command {
     UndoPause,
     Resume {
         billing: BillingInput,
-        confirmed_pricing: Option<PricingSchedule>,
+        confirmed_pricing: Option<Value>,
         renewal: Option<RenewalInput>,
     },
     ChangeSchedule {
         replaces_on: LocalDate,
         new_on: LocalDate,
         cadence: Period,
-        confirmed_pricing: Option<PricingSchedule>,
+        confirmed_pricing: Option<Value>,
     },
     Cancel {
         regular: Value,
@@ -94,6 +94,10 @@ pub fn candidate(
         if parse::<u32>(&request["expected_version"], "expected_version")? != old.version() {
             return Err(App::Conflict);
         }
+    }
+    validate_cadences(&raw, "command")?;
+    if let Some(changes) = raw.get("changes") {
+        validate_cadences(changes, "command.changes")?;
     }
     let cmd: Command = parse(&raw, "command")?;
     let Some(old) = existing else {
@@ -177,7 +181,9 @@ pub fn candidate(
             renewal,
         } => Change::Resume {
             billing: billing.build(Purpose::New, "command.billing")?,
-            pricing: confirmed_pricing,
+            pricing: confirmed_pricing
+                .map(|v| parse(&v, "command.confirmed_pricing"))
+                .transpose()?,
             renewal: renewal.map(|r| r.build("command.renewal")).transpose()?,
         },
         Command::ChangeSchedule {
@@ -188,7 +194,9 @@ pub fn candidate(
         } => Change::Schedule {
             replaces_on,
             new: cadence.schedule(new_on, "command.cadence")?,
-            pricing: confirmed_pricing,
+            pricing: confirmed_pricing
+                .map(|v| parse(&v, "command.confirmed_pricing"))
+                .transpose()?,
         },
         Command::Cancel {
             last_service_day: last,
@@ -328,7 +336,7 @@ pub fn detail(record: &ContractRecord, now: UtcDateTime) -> Result<Value, Invali
     }
     let removed = record.state().cancellation().map(cancellation);
     Ok(
-        json!({"suggested_pricing":record.suggested_pricing(from)?,"restored_renewal":record.restored_renewal(from)?,"id":record.id(),"version":record.version(),"title":record.title(),"notes":record.notes(),"terms":TermsInput::from(t),"summary":summary(record,now)?,"charges":rows,"reference_charges":charges.provisional.into_iter().take(3).collect::<Vec<_>>(),"cancellation":removed,"recurring_notice_enabled":record.recurring_notice_enabled()}),
+        json!({"write_id":record.write_id(),"suggested_pricing":record.suggested_pricing(from)?,"restored_renewal":record.restored_renewal(from)?,"id":record.id(),"version":record.version(),"title":record.title(),"notes":record.notes(),"terms":TermsInput::from(t),"summary":summary(record,now)?,"charges":rows,"reference_charges":charges.provisional.into_iter().take(3).collect::<Vec<_>>(),"cancellation":removed,"recurring_notice_enabled":record.recurring_notice_enabled()}),
     )
 }
 
@@ -365,7 +373,8 @@ pub async fn execute<
     } else {
         Some(load(repo, owner, id).await?)
     };
-    let next = candidate(owner, id, previous.as_ref(), &body, now, preview)?;
+    let next = candidate(owner, id, previous.as_ref(), &body, now, preview)?
+        .with_write_id(parse(&body["write_id"], "write_id")?);
     let mut result = detail(&next, now).map_err(|e| invalid("command", e))?;
     let notices = crate::notices::candidates(&next, now).map_err(|e| invalid("command", e))?;
     for row in result["charges"].as_array_mut().ok_or(App::Corrupt)? {
@@ -377,6 +386,18 @@ pub async fn execute<
         }
     }
     if preview {
+        if let Some(c) = next.state().cancellation() {
+            if let Some(end) = next.service_end() {
+                result["last_charges"] = json!(next
+                    .terms()
+                    .plan
+                    .last_charges(c.recorded_on, end)
+                    .map_err(|e| invalid("command", e.into()))?);
+            }
+            result["check_remaining_at"] = json!(crate::notices::remaining_reminder(&next, now)
+                .map_err(|e| invalid("command", e))?
+                .map(|n| n.start));
+        }
         if body["command"]["kind"] == "clear_cancellation" {
             result["removed_settlement"] = json!(previous
                 .and_then(|p| p.state().cancellation())

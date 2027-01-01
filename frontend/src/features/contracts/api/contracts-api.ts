@@ -79,6 +79,9 @@ export type Summary = {
   notes?: string | null;
 };
 export type Detail = {
+  write_id?: string | null;
+  last_charges?: Charge[];
+  check_remaining_at?: string | null;
   id: string;
   version: number;
   title: string;

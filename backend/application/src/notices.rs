@@ -94,6 +94,10 @@ pub fn plan_notice(
     Ok((start, limit))
 }
 
+fn notice_key(r: &ContractRecord, purpose: &str, subject: String) -> String {
+    format!("v1:{}:{}:{purpose}:{subject}", r.owner(), r.id())
+}
+
 pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, Invalid> {
     let t = r.terms();
     let zone = t.zone;
@@ -116,8 +120,6 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
             .map_err(|_| Error::Date)?;
         Ok(calculated_time(time, zone)?)
     };
-    let key =
-        |purpose: &str, subject: String| format!("v1:{}:{}:{purpose}:{subject}", r.owner(), r.id());
     let trial_charge = if let Billing::Recurring {
         origin: ChargeOrigin::First(first),
         ..
@@ -242,7 +244,7 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
                 ("deadline", "deadline", start, utc_at, body)
             }
         };
-        let key = key(purpose, subject);
+        let key = notice_key(r, purpose, subject);
         if expires > now
             && start.as_utc() <= horizon
             && !notices.iter().any(|n: &Notice| n.key == key)
@@ -257,30 +259,41 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
             });
         }
     }
-    if let Some(c) = r
+    if let Some(n) = remaining_reminder(r, now)?.filter(|n| n.start.as_utc() <= horizon) {
+        notices.push(n);
+    }
+    Ok(notices)
+}
+
+// The preview can show a reminder beyond the current delivery window.
+pub(crate) fn remaining_reminder(
+    r: &ContractRecord,
+    now: UtcDateTime,
+) -> Result<Option<Notice>, Invalid> {
+    let Some(c) = r
         .state()
         .cancellation()
         .filter(|c| c.regular == RegularEnd::Unknown)
-    {
-        let original = t
-            .plan
-            .forecast(c.last_service_day.or(t.service_end), Mode::Active, None)?;
-        if let NextCharge::Scheduled(charge) = original.next_charge(c.recorded_on)? {
-            let start = at(charge.on, -48)?;
-            let expires = midnight(tomorrow(charge.on)?, zone)?;
-            if expires > now && start.as_utc() <= horizon {
-                notices.push(Notice {
-                    kind: "check_remaining".into(),
-                    on: charge.on,
-                    key: key("check_remaining", c.recorded_on.to_string()),
-                    start,
-                    expires,
-                    body: "解約後に残る請求を確認してください".into(),
-                });
-            }
-        }
+    else {
+        return Ok(None);
+    };
+    let t = r.terms();
+    let original = t.plan.forecast(r.service_end(), Mode::Active, None)?;
+    let NextCharge::Scheduled(charge) = original.next_charge(c.recorded_on)? else {
+        return Ok(None);
+    };
+    let expires = midnight(tomorrow(charge.on)?, t.zone)?;
+    if expires <= now {
+        return Ok(None);
     }
-    Ok(notices)
+    Ok(Some(Notice {
+        kind: "check_remaining".into(),
+        on: charge.on,
+        key: notice_key(r, "check_remaining", c.recorded_on.to_string()),
+        start: midnight(shift(charge.on, -2)?, t.zone)?,
+        expires,
+        body: "解約後に残る請求を確認してください".into(),
+    }))
 }
 
 pub async fn refresh<R: NoticeStore>(

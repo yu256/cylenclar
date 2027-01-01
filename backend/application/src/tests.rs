@@ -217,6 +217,10 @@ impl NotificationTargetReader for MemoryRepository {
                     target.status,
                     NotificationStatus::Pending | NotificationStatus::RetryWaiting
                 ) && target.scheduled_utc_at <= due_before
+                    || (target.status == NotificationStatus::Claimed
+                        && target
+                            .claim_until_utc_at
+                            .is_some_and(|end| end <= due_before))
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -1842,7 +1846,7 @@ fn sample_event(owner_id: UserId, title: &str, local_at: &str, now: UtcDateTime)
 }
 
 #[tokio::test]
-async fn claim_scheduled_jobs_auto_completes_expired_events_before_claiming_notifications() {
+async fn claim_event_jobs_auto_completes_expired_events_before_claiming_notifications() {
     let repository = MemoryRepository::default();
     let creation_clock = fixed_clock("2026-03-05T00:00:00Z");
     let run_clock = fixed_clock("2026-03-10T00:00:00Z");
@@ -1876,7 +1880,7 @@ async fn claim_scheduled_jobs_auto_completes_expired_events_before_claiming_noti
             .unwrap();
     assert_eq!(due_targets.len(), 1);
 
-    let (report, jobs) = notifications::claim_scheduled_jobs(&repository, &run_clock)
+    let (report, jobs) = notifications::claim_event_jobs(&repository, &run_clock)
         .await
         .unwrap();
 
@@ -1893,7 +1897,7 @@ async fn claim_scheduled_jobs_auto_completes_expired_events_before_claiming_noti
 }
 
 #[tokio::test]
-async fn claim_scheduled_jobs_keeps_due_notifications_for_future_events() {
+async fn claim_event_jobs_keeps_due_notifications_for_future_events() {
     let repository = MemoryRepository::default();
     let creation_clock = fixed_clock("2026-03-05T00:00:00Z");
     let run_clock = fixed_clock("2026-03-10T00:00:00Z");
@@ -1927,7 +1931,7 @@ async fn claim_scheduled_jobs_keeps_due_notifications_for_future_events() {
             .unwrap();
     assert_eq!(due_targets.len(), 1);
 
-    let (report, jobs) = notifications::claim_scheduled_jobs(&repository, &run_clock)
+    let (report, jobs) = notifications::claim_event_jobs(&repository, &run_clock)
         .await
         .unwrap();
 
@@ -2359,4 +2363,69 @@ fn clearing_cancellation_only_offers_renewal_when_a_future_cycle_exists() {
             expected
         );
     }
+}
+
+#[test]
+fn invalid_changes_identify_the_input_inside_the_command() {
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-02-28T03:00:00Z").now();
+    let initial = contracts::candidate(owner, id, None, &monthly(id), now, false).unwrap();
+    let mut billing = monthly(id)["command"]["terms"]["billing"].clone();
+    billing["following"]["cadence"]["every"] = json!(0);
+    for (command, expected) in [
+        (
+            json!({"kind":"edit","changes":{"billing":billing}}),
+            "command.changes.billing.following.cadence.every",
+        ),
+        (
+            json!({"kind":"change_schedule","local_today":"2027-02-28","replaces_on":"2027-02-28","new_on":"2027-03-01","cadence":{"kind":"months","every":1,"day":1},"confirmed_pricing":{"ongoing":{"currency":"JPY","amount":"abc"},"limited":[]}}),
+            "command.confirmed_pricing.ongoing.amount",
+        ),
+    ] {
+        let result = contracts::candidate(
+            owner,
+            id,
+            Some(&initial),
+            &json!({"expected_version":1,"command":command}),
+            now,
+            false,
+        );
+        assert!(
+            matches!(&result,Err(ApplicationError::Validation{path,..}) if path==expected),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancellation_preview_distinguishes_end_date_from_last_bill_and_preserves_the_write_identity(
+) {
+    let repo = MemoryRepository::default();
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let now = fixed_clock("2027-02-01T03:00:00Z").now();
+    contracts::execute(&repo, owner, None, monthly(id), now, false)
+        .await
+        .unwrap();
+    let mut body = json!({"id":id,"expected_version":1,"command":{"kind":"cancel","local_today":"2027-02-01","last_service_day":"2027-08-30","settlement":null,"regular":{"kind":"unknown"}}});
+    let preview = contracts::execute(&repo, owner, None, body.clone(), now, true)
+        .await
+        .unwrap();
+    assert_eq!(preview["check_remaining_at"], "2027-02-25T15:00:00Z");
+    body["command"]["regular"] = json!({"kind":"until_service_end"});
+    let preview = contracts::execute(&repo, owner, None, body.clone(), now, true)
+        .await
+        .unwrap();
+    assert_eq!(preview["summary"]["remaining"]["count"], 7);
+    assert_eq!(preview["last_charges"][1]["on"], "2027-08-30");
+    body["command"]["regular"] = json!({"kind":"through","on":preview["last_charges"][0]["on"]});
+    body["write_id"] = json!("52794454-c9f9-4559-950b-55a4599030ae");
+    contracts::execute(&repo, owner, Some(id), body.clone(), now, false)
+        .await
+        .unwrap();
+    let saved = contracts::detail(&contracts::load(&repo, owner, id).await.unwrap(), now).unwrap();
+    assert_eq!(saved["summary"]["remaining"]["count"], 6);
+    assert_eq!(saved["summary"]["service_end"], "2027-08-30");
+    assert_eq!(saved["write_id"], body["write_id"]);
 }

@@ -250,7 +250,7 @@ where
     })
 }
 
-pub async fn claim_scheduled_jobs<R, C>(
+pub async fn claim_event_jobs<R, C>(
     repository: &R,
     clock: &C,
 ) -> std::result::Result<(auto_complete::AutoCompleteReport, Vec<NotificationJob>), ApplicationError>
@@ -258,13 +258,11 @@ where
     R: AutoCompleteReader
         + EventReader
         + EventWriter
-        + crate::notices::NoticeStore
         + NotificationTargetReader
         + NotificationTargetWriter,
     C: Clock,
 {
     let auto_complete_report = auto_complete::run(repository, clock).await?;
-    let mut jobs = claim_due(repository, clock, 100).await?;
-    jobs.extend(crate::notices::refresh(repository, clock.now()).await?);
+    let jobs = claim_due(repository, clock, 100).await?;
     Ok((auto_complete_report, jobs))
 }

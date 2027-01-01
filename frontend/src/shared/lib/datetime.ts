@@ -265,15 +265,23 @@ export function formatViewerLocalTime(utcAt: string, viewerTz: string) {
   }).format(date);
 }
 
-export function formatDualTimezoneLabel(utcAt: string, timezoneId: string, viewerTz: string) {
-  const eventTime = formatViewerLocalTime(utcAt, timezoneId);
+export function formatDualTimezoneLabel(
+  utcAt: string,
+  timezoneId: string,
+  viewerTz: string,
+  withDate = false,
+) {
+  const local = (zone: string) =>
+    (withDate ? utcToDateKeyInTimezone(utcAt, zone) + " " : "") +
+    formatViewerLocalTime(utcAt, zone);
+  const eventTime = local(timezoneId);
   const eventTzLabel = formatTimezoneShortLabel(timezoneId);
 
   if (timezoneId === viewerTz) {
     return `${eventTime}（${eventTzLabel}）`;
   }
 
-  const viewerTime = formatViewerLocalTime(utcAt, viewerTz);
+  const viewerTime = local(viewerTz);
   const viewerTzLabel = formatTimezoneShortLabel(viewerTz);
   return `${eventTime} ${eventTzLabel} → ${viewerTime} ${viewerTzLabel}`;
 }

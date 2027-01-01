@@ -6,6 +6,8 @@ import {
   asMoney,
   integer,
   reconcile,
+  moveFirst,
+  fieldForIssue,
   changedFields,
   cycleForDate,
   period,
@@ -113,14 +115,37 @@ test("future changes do not reapply an introductory price, corrections retain th
 });
 test("a lost save response distinguishes unchanged, applied and conflicting writes", () => {
   const old = contract();
-  const next = { ...old, title: "New", version: 2 };
-  const outcome = (current: Detail) => reconcile(current, old, next, "New", "");
+  const next = { ...old, title: "New", version: 2, write_id: "mine" };
+  const outcome = (current: Detail) => reconcile(current, old, "mine");
   expect(outcome(old)).toBe("retry");
   expect(outcome(next)).toBe("saved");
-  const concurrent = { ...next, notes: "別端末" };
+  const concurrent = { ...next, notes: "別端末", write_id: "other" };
   expect(outcome(concurrent)).toBe("conflict");
   expect(changedFields(old, concurrent)).toEqual(["サービス名", "メモ"]);
   expect(outcome({ ...old, summary: { ...old.summary, local_today: "2027-01-02" } })).toBe(
     "conflict",
   );
+});
+
+test("extending the trial preserves the provider's March 15 renewal", () => {
+  const d = draft(contract());
+  d.title = "Video";
+  d.first = true;
+  d.on = "2027-02-01";
+  d.following = "2027-03-15";
+  const moved = { ...d, ...moveFirst(d, "2027-03-01") };
+  expect(build(moved, null, false).command.terms?.billing).toMatchObject({
+    origin: { on: "2027-03-01" },
+    following: { first: "2027-03-15", cadence: { day: 15 } },
+  });
+  expect(() => build({ ...d, ...moveFirst(d, "2027-04-01") }, null, false)).toThrow();
+});
+
+test.each([
+  ["command.confirmed_pricing.ongoing.amount", "price"],
+  ["command.confirmed_pricing.limited[1].price.amount", "price1"],
+  ["command.changes.billing.following.cadence.every", "cycle.every"],
+  ["command.renewal.cadence.every", "renewCycle.every"],
+])("focuses the corresponding input for %s", (path, name) => {
+  expect(fieldForIssue(path, draft(null))).toBe(name);
 });

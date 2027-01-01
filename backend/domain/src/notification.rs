@@ -319,7 +319,11 @@ impl NotificationTarget {
         claim_until_utc_at: UtcDateTime,
         now: UtcDateTime,
     ) -> Result<(), DomainError> {
-        self.assert_transition(NotificationStatus::Claimed)?;
+        if self.status != NotificationStatus::Claimed
+            || !self.claim_until_utc_at.is_some_and(|end| end <= now)
+        {
+            self.assert_transition(NotificationStatus::Claimed)?;
+        }
         self.status = NotificationStatus::Claimed;
         self.claim_token = Some(claim_token);
         self.claim_until_utc_at = Some(claim_until_utc_at);
@@ -617,6 +621,24 @@ mod tests {
             now,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn expired_claim_can_be_recovered_but_live_claim_cannot() {
+        let now = UtcDateTime::parse("2026-03-07T01:00:00Z").unwrap();
+        let until = UtcDateTime::parse("2026-03-07T01:05:00Z").unwrap();
+        let later = UtcDateTime::parse("2026-03-07T01:10:00Z").unwrap();
+        let mut target = sample_pending_target();
+        target
+            .claim(ClaimToken::new(target.id, now), until, now)
+            .unwrap();
+        assert!(target
+            .claim(ClaimToken::new(target.id, now), later, now)
+            .is_err());
+        target
+            .claim(ClaimToken::new(target.id, until), later, until)
+            .unwrap();
+        assert_eq!(target.claim_until_utc_at, Some(later));
     }
 
     #[test]

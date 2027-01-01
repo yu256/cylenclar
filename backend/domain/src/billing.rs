@@ -412,6 +412,14 @@ pub fn tomorrow(date: LocalDate) -> Result<LocalDate, Error> {
 }
 
 impl Plan {
+    pub fn last_charges(&self, from: LocalDate, end: LocalDate) -> Result<Vec<Charge>, Error> {
+        let until = self.cycle_from(tomorrow(end)?)?;
+        let first = self.cycle_from(from)?.max(until.saturating_sub(2));
+        (first..until)
+            .map(|i| self.charge(i)?.ok_or(Error::InvalidFinalCharge))
+            .collect()
+    }
+
     pub fn forecast(
         &self,
         service_end: Option<LocalDate>,
