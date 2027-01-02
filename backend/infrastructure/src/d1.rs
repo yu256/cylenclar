@@ -252,8 +252,9 @@ impl D1Repository {
     async fn save_notification_preferences(
         &self,
         preferences: &NotificationPreferences,
+        reminders: &[NotificationTarget],
     ) -> Result<(), RepositoryError> {
-        self.run_statement(
+        let settings = self.prepare_statement(
             "INSERT INTO notification_preferences (owner_id, ordinary_event_enabled, contract_enabled, updated_at)
              VALUES (?, ?, ?, ?)
              ON CONFLICT(owner_id) DO UPDATE SET
@@ -267,8 +268,21 @@ impl D1Repository {
                 to_js(&preferences.contract_enabled)?,
                 to_js(&preferences.updated_at)?,
             ],
-        )
-        .await
+        )?;
+        let mut batch = vec![settings];
+        if preferences.ordinary_event_enabled {
+            for reminder in reminders {
+                batch.push(self.insert_event_reminder(reminder)?);
+            }
+        } else {
+            batch.push(self.prepare_statement(
+                "DELETE FROM notification_targets WHERE owner_id = ? AND source_type = 'ordinary_event'
+                 AND status NOT IN ('sent', 'failed')",
+                &[to_js(&preferences.owner_id)?],
+            )?);
+        }
+        self.database.batch(batch).await.map_err(repository_error)?;
+        Ok(())
     }
 
     async fn list_push_subscriptions(
@@ -346,51 +360,39 @@ impl D1Repository {
             "DELETE FROM notification_targets WHERE owner_id = ? AND source_type = ? AND source_id = ?",
             &[to_js(&owner_id)?, to_js(&source_type)?, to_js(&source_id)?],
         )?];
-        let insert_sql = "INSERT INTO notification_targets
-                (id, owner_id, source_type, source_id, notification_kind, scheduled_local_at, timezone_id, scheduled_utc_at, status, claim_token, claim_until_utc_at, attempt_count, dedupe_key, last_error, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-                owner_id = excluded.owner_id,
-                source_type = excluded.source_type,
-                source_id = excluded.source_id,
-                notification_kind = excluded.notification_kind,
-                scheduled_local_at = excluded.scheduled_local_at,
-                timezone_id = excluded.timezone_id,
-                scheduled_utc_at = excluded.scheduled_utc_at,
-                status = excluded.status,
-                claim_token = excluded.claim_token,
-                claim_until_utc_at = excluded.claim_until_utc_at,
-                attempt_count = excluded.attempt_count,
-                dedupe_key = excluded.dedupe_key,
-                last_error = excluded.last_error,
-                updated_at = excluded.updated_at";
         for target in &targets {
-            let target_source_type = target.source.source_type();
-            let target_source_id = target.source.to_string();
-            stmts.push(self.prepare_statement(
-                insert_sql,
-                &[
-                    to_js(&target.id)?,
-                    to_js(&target.owner_id)?,
-                    to_js(&target_source_type)?,
-                    to_js(&target_source_id)?,
-                    to_js(&target.notification_kind)?,
-                    to_js(&target.scheduled_local_at)?,
-                    to_js(&target.timezone_id)?,
-                    to_js(&target.scheduled_utc_at)?,
-                    to_js(&target.status)?,
-                    to_js(&target.claim_token)?,
-                    to_js(&target.claim_until_utc_at)?,
-                    to_js(&target.attempt_count)?,
-                    to_js(&target.dedupe_key)?,
-                    to_js(&target.last_error)?,
-                    to_js(&target.created_at)?,
-                    to_js(&target.updated_at)?,
-                ],
-            )?);
+            stmts.push(self.insert_event_reminder(target)?);
         }
         self.database.batch(stmts).await.map_err(repository_error)?;
         Ok(())
+    }
+
+    fn insert_event_reminder(
+        &self,
+        target: &NotificationTarget,
+    ) -> Result<worker::d1::D1PreparedStatement, RepositoryError> {
+        self.prepare_statement(
+            "INSERT INTO notification_targets
+                (id, owner_id, source_type, source_id, notification_kind, scheduled_local_at,
+                 timezone_id, scheduled_utc_at, status, attempt_count, dedupe_key, created_at, updated_at)
+             SELECT ?1, ?2, 'ordinary_event', ?3, ?4, ?5, ?6, ?7, 'pending', 0, ?8, ?9, ?9
+             FROM ordinary_events e
+             LEFT JOIN notification_preferences p ON p.owner_id=e.owner_id
+             WHERE e.id=?3 AND e.owner_id=?2 AND e.action_state='pending'
+               AND e.notification_minutes_before IS NOT NULL AND COALESCE(p.ordinary_event_enabled,1)=1
+             ON CONFLICT(dedupe_key) DO NOTHING",
+            &[
+                to_js(&target.id)?,
+                to_js(&target.owner_id)?,
+                to_js(&target.source.to_string())?,
+                to_js(&target.notification_kind)?,
+                to_js(&target.scheduled_local_at)?,
+                to_js(&target.timezone_id)?,
+                to_js(&target.scheduled_utc_at)?,
+                to_js(&target.dedupe_key)?,
+                to_js(&target.created_at)?,
+            ],
+        )
     }
 
     async fn list_due_event_jobs(
@@ -534,6 +536,22 @@ impl EventReader for D1Repository {
         D1Repository::list_events_in_range(self, owner_id, from, to).await
     }
 
+    async fn events_missing_reminders(
+        &self,
+        owner_id: UserId,
+    ) -> Result<Vec<OrdinaryEvent>, RepositoryError> {
+        self.query_many(
+            "SELECT e.* FROM ordinary_events e
+             WHERE e.owner_id=? AND e.action_state='pending' AND e.notification_minutes_before IS NOT NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM notification_targets n
+                   WHERE n.owner_id=e.owner_id AND n.source_type='ordinary_event' AND n.source_id=e.id
+               )",
+            &[to_js(&owner_id)?],
+        )
+        .await
+    }
+
     async fn list_all_events(
         &self,
         owner_id: UserId,
@@ -557,8 +575,9 @@ impl NotificationPreferencesWriter for D1Repository {
     async fn save_notification_preferences(
         &self,
         preferences: &NotificationPreferences,
+        reminders: &[NotificationTarget],
     ) -> Result<(), RepositoryError> {
-        D1Repository::save_notification_preferences(self, preferences).await
+        D1Repository::save_notification_preferences(self, preferences, reminders).await
     }
 }
 

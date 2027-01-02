@@ -32,6 +32,10 @@ pub trait EventReader {
         from: LocalDateTime,
         to: LocalDateTime,
     ) -> Result<Vec<OrdinaryEvent>, RepositoryError>;
+    async fn events_missing_reminders(
+        &self,
+        owner_id: UserId,
+    ) -> Result<Vec<OrdinaryEvent>, RepositoryError>;
     async fn list_all_events(
         &self,
         owner_id: UserId,
@@ -83,9 +87,12 @@ pub trait NotificationPreferencesReader {
 
 #[async_trait(?Send)]
 pub trait NotificationPreferencesWriter {
+    /// Commit the settings and ordinary reminders together. Enabling must
+    /// preserve existing deliveries, including a reminder claimed by a worker.
     async fn save_notification_preferences(
         &self,
         preferences: &NotificationPreferences,
+        reminders: &[NotificationTarget],
     ) -> Result<(), RepositoryError>;
 }
 

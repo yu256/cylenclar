@@ -120,6 +120,18 @@ impl EventReader for MemoryRepository {
         Ok(events)
     }
 
+    async fn events_missing_reminders(
+        &self,
+        owner_id: UserId,
+    ) -> Result<Vec<OrdinaryEvent>, RepositoryError> {
+        let mut events = self.list_all_events(owner_id).await?;
+        events.retain(|event| {
+            self.notification_target_count_for_source(NotificationSourceId::OrdinaryEvent(event.id))
+                == 0
+        });
+        Ok(events)
+    }
+
     async fn list_all_events(
         &self,
         owner_id: UserId,
@@ -149,7 +161,21 @@ impl NotificationPreferencesWriter for MemoryRepository {
     async fn save_notification_preferences(
         &self,
         preferences: &NotificationPreferences,
+        reminders: &[NotificationTarget],
     ) -> Result<(), RepositoryError> {
+        let mut targets = self.targets.borrow_mut();
+        if preferences.ordinary_event_enabled {
+            targets.extend(reminders.iter().map(|t| (t.id, t.clone())));
+        } else {
+            targets.retain(|_, t| {
+                t.owner_id != preferences.owner_id
+                    || !matches!(t.source, NotificationSourceId::OrdinaryEvent(_))
+                    || matches!(
+                        t.status,
+                        NotificationStatus::Sent | NotificationStatus::Failed
+                    )
+            });
+        }
         self.preferences
             .borrow_mut()
             .insert(preferences.owner_id, preferences.clone());
@@ -792,6 +818,62 @@ async fn notification_preferences_toggle_reprojects_ordinary_event_targets() {
             .notification_target_count_for_source(NotificationSourceId::OrdinaryEvent(event.id,)),
         1
     );
+}
+
+#[tokio::test]
+async fn resaving_preferences_repairs_only_missing_reminders() {
+    let owner = UserId::new();
+    let repo = MemoryRepository::default();
+    let clock = fixed_clock("2026-03-01T00:00:00Z");
+    let create = |title| {
+        events::create(
+            &repo,
+            &clock,
+            owner,
+            event_input(
+                title,
+                "2026-03-08T09:00:00",
+                EventKind::Appointment,
+                NOTIFY_1_DAY,
+            ),
+        )
+    };
+    create("Existing").await.unwrap();
+    let existing = repo.targets.borrow().values().next().unwrap().clone();
+    let missing = create("Missing").await.unwrap();
+    let source = NotificationSourceId::OrdinaryEvent(missing.id);
+    repo.replace_notification_targets(owner, source, vec![])
+        .await
+        .unwrap();
+
+    let save = || {
+        notifications::update_preferences(
+            &repo,
+            &clock,
+            owner,
+            NotificationPreferencesInput {
+                ordinary_event_enabled: true,
+                contract_enabled: true,
+            },
+        )
+    };
+    save().await.unwrap();
+    assert_eq!(repo.notification_target_count_for_source(source), 1);
+    let restored = repo
+        .targets
+        .borrow()
+        .values()
+        .find(|t| t.source == source)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        restored.scheduled_utc_at,
+        fixed_clock("2026-03-07T00:00:00Z").now()
+    );
+    save().await.unwrap();
+    assert_eq!(repo.notification_target_count(), 2);
+    assert_eq!(repo.notification_target(existing.id), Some(existing));
+    assert_eq!(repo.notification_target(restored.id), Some(restored));
 }
 
 #[tokio::test]

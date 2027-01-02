@@ -1,9 +1,6 @@
 use crate::{
     auto_complete,
-    support::{
-        build_notification_message, load_notification_preferences,
-        refresh_event_notification_targets,
-    },
+    support::{build_notification_message, load_notification_preferences},
     ApplicationError, AutoCompleteReader, Clock, ContractRecordReader, DispatchReport, EventReader,
     EventWriter, NotificationDispatchWriter, NotificationJob, NotificationPreferencesInput,
     NotificationPreferencesReader, NotificationPreferencesWriter, NotificationSettingsView,
@@ -43,25 +40,23 @@ pub async fn update_preferences<R, C>(
     input: NotificationPreferencesInput,
 ) -> Result<cylenclar_domain::NotificationPreferences, ApplicationError>
 where
-    R: NotificationPreferencesReader
-        + NotificationPreferencesWriter
-        + EventReader
-        + NotificationTargetWriter,
+    R: NotificationPreferencesReader + NotificationPreferencesWriter + EventReader,
     C: Clock,
 {
     let now = clock.now();
     let mut preferences = load_notification_preferences(repository, clock, owner_id).await?;
-    let changed = preferences.ordinary_event_enabled != input.ordinary_event_enabled;
     preferences.update(input.ordinary_event_enabled, input.contract_enabled, now);
-    repository
-        .save_notification_preferences(&preferences)
-        .await?;
-
-    if changed {
-        for event in repository.list_all_events(owner_id).await? {
-            refresh_event_notification_targets(repository, &preferences, now, &event).await?;
+    let mut reminders = Vec::new();
+    if preferences.ordinary_event_enabled {
+        for event in repository.events_missing_reminders(owner_id).await? {
+            if let Some(target) = event.notification_target(&preferences, now)? {
+                reminders.push(target);
+            }
         }
     }
+    repository
+        .save_notification_preferences(&preferences, &reminders)
+        .await?;
     Ok(preferences)
 }
 
