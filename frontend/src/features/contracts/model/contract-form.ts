@@ -4,7 +4,7 @@ import type {
   ContractOverview,
   ContractPayload,
   ContractState,
-  PricingPhase,
+  Money,
   RecurrenceUnit,
 } from "../api/contracts-api";
 import {
@@ -19,27 +19,20 @@ function parsePositiveInt(value: string): number | null {
   return Number.isNaN(n) || n < 0 ? null : n;
 }
 
-function parseRequiredBillingCycleCount(value: string): number | null {
-  const n = Number.parseInt(value, 10);
-  return Number.isNaN(n) || n <= 0 ? null : n;
+export function validCycleCount(value: string) {
+  return /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= 0xffff_ffff;
 }
 
 export type AutomationMode = "auto" | "manual";
 export type BillingCadenceValue = ContractBillingCadence | "none";
 export type CancellationDeadlineMode = "absolute" | "trial_end" | "renewal";
 
-export type PricingPhaseFormState = {
-  amount: string;
-  currency: string;
-  duration_type: "limited" | "ongoing";
-  cycles: string;
-};
-
 export type ContractFormState = {
   title: string;
   notes: string;
   state: ContractState;
-  pricing_phases: PricingPhaseFormState[];
+  ongoing: Money;
+  limited: (Money & { cycles: string })[];
   timezone_id: string;
   service_start_at: string;
   free_trial_end_at: string;
@@ -74,14 +67,12 @@ export function createContractFormState(
     title: contract?.contract.title ?? "",
     notes: contract?.contract.notes ?? "",
     state: contract?.contract.state ?? "active",
-    pricing_phases: contract?.contract.pricing_schedule
-      ? contract.contract.pricing_schedule.map((phase) => ({
-          amount: phase.amount,
-          currency: phase.currency,
-          duration_type: phase.duration.type,
-          cycles: phase.duration.type === "limited" ? String(phase.duration.cycles) : "",
-        }))
-      : [{ amount: "", currency: "JPY", duration_type: "ongoing" as const, cycles: "" }],
+    ongoing: contract?.contract.pricing_schedule?.ongoing ?? { amount: "", currency: "JPY" },
+    limited:
+      contract?.contract.pricing_schedule?.limited.map(({ price, cycles }) => ({
+        ...price,
+        cycles: String(cycles),
+      })) ?? [],
     timezone_id: contract?.terms.timezone_id ?? fallbackTimezone,
     service_start_at: toInputDateValue(contract?.terms.service_start_at) || defaultDate || "",
     free_trial_end_at: toInputDateValue(contract?.terms.free_trial_end_at) || "",
@@ -128,38 +119,26 @@ export function buildContractPayload(state: ContractFormState): ContractPayload 
         }
       : undefined;
 
-  const pricingSchedule: PricingPhase[] = [];
-  for (const [index, phase] of state.pricing_phases.entries()) {
-    const amount = phase.amount.trim();
-    if (!amount) {
-      continue;
-    }
-
-    if (phase.duration_type === "limited") {
-      const cycles = parseRequiredBillingCycleCount(phase.cycles);
-      if (cycles == null) {
-        throw new Error(`料金フェーズ${index + 1}の回数は1以上の整数で入力してください。`);
-      }
-      pricingSchedule.push({
-        amount,
-        currency: phase.currency.trim() || "JPY",
-        duration: { type: "limited", cycles },
-      });
-      continue;
-    }
-
-    pricingSchedule.push({
-      amount,
-      currency: phase.currency.trim() || "JPY",
-      duration: { type: "ongoing" },
-    });
+  const amount = state.ongoing.amount.trim();
+  if (!amount && state.limited.length) {
+    throw new Error("期間限定料金の終了後に適用する通常料金を入力してください。");
   }
+  const limited = state.limited.map((phase, index) => {
+    const amount = phase.amount.trim();
+    if (!amount) throw new Error(`期間限定料金${index + 1}の金額を入力してください。`);
+    if (!validCycleCount(phase.cycles)) {
+      throw new Error(`期間限定料金${index + 1}の回数は1以上の整数で入力してください。`);
+    }
+    return { price: { amount, currency: phase.currency }, cycles: Number(phase.cycles) };
+  });
 
   return {
     title: state.title.trim(),
     notes: state.notes.trim() || undefined,
     state: state.state,
-    pricing_schedule: pricingSchedule.length > 0 ? pricingSchedule : undefined,
+    pricing_schedule: amount
+      ? { limited, ongoing: { amount, currency: state.ongoing.currency } }
+      : null,
     terms: {
       timezone_id: state.timezone_id,
       service_start_at: serviceStartAt,

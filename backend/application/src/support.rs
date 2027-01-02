@@ -12,7 +12,6 @@ use cylenclar_domain::{
     NaturalKey, NotificationPreferences, NotificationSourceId, NotificationTarget, OrdinaryEvent,
     SourceType, TimezoneId, UtcDateTime,
 };
-use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) async fn load_notification_preferences<R, C>(
@@ -177,7 +176,7 @@ where
                 .get_event(target.owner_id, event_id)
                 .await?
                 .ok_or_else(|| ApplicationError::not_found("event"))?;
-            let completed_state = serialize_enum_as_string(&event.completed_state());
+            let completed_state = event.completed_state().into();
             Ok(NotificationMessage {
                 title: event.title.into_string(),
                 body: format!(
@@ -218,16 +217,9 @@ where
                     source_type: SourceType::ContractOccurrence,
                     source_id: occurrence.id.to_string(),
                     contract_id: Some(occurrence.contract_id.to_string()),
-                    completed_state: serialize_enum_as_string(&occurrence.completed_state()),
+                    completed_state: occurrence.completed_state().into(),
                 }),
             })
         }
     }
-}
-
-fn serialize_enum_as_string<T: Serialize>(value: &T) -> String {
-    let mut json = simd_json::to_string(value).expect("enum serialization should not fail");
-    // SAFETY: simd_json::to_string produces valid JSON; from_str deserializes the quoted
-    // string variant (e.g. `"paid"`) into an unquoted String (`paid`).
-    unsafe { simd_json::from_str(&mut json) }.expect("round-trip deserialization should not fail")
 }

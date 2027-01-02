@@ -10,10 +10,21 @@ use std::{fmt, str::FromStr};
 const MAX_NOTIFICATION_MINUTES: u32 = 43200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "u32")]
 pub struct NotificationLeadTime(u32);
+impl TryFrom<u32> for NotificationLeadTime {
+    type Error = DomainError;
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
 
 impl NotificationLeadTime {
+    pub(crate) const AT_EVENT: Self = Self(0);
+    pub(crate) const SIX_HOURS: Self = Self(6 * 60);
+    pub(crate) const ONE_DAY: Self = Self(1440);
+    pub(crate) const TWO_DAYS: Self = Self(2 * 1440);
+    pub(crate) const THREE_DAYS: Self = Self(3 * 1440);
     pub fn new(minutes: u32) -> Result<Self, DomainError> {
         if minutes > MAX_NOTIFICATION_MINUTES {
             return Err(DomainError::InvalidRange {
@@ -166,6 +177,7 @@ impl DedupeKey {
         };
         Self(raw.to_lowercase())
     }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -504,6 +516,11 @@ mod tests {
     use crate::{EventKind, LocalDateTime, TimezoneId};
 
     const NOTIFY_1_DAY: Option<u32> = Some(1440);
+
+    #[test]
+    fn stored_lead_time_cannot_exceed_thirty_days() {
+        assert!(simd_json::from_slice::<NotificationLeadTime>(&mut b"43201".to_vec()).is_err());
+    }
 
     #[test]
     fn notification_lead_time_accepts_30_day_maximum() {

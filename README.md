@@ -135,6 +135,8 @@ Worker の初回デプロイ後に、Cloudflare のダッシュボードで `cyl
 
 ### 本番環境への反映
 
+D1 のマイグレーションを適用する前に、本番データベースのバックアップを取ってください。
+
 配信するコミットをチェックアウトし、作業ツリーに意図しない変更がないことを確認します。以下は `workers.dev` を使う例です。`CLOUDFLARE_ACCESS_AUD` には Access アプリケーションの Audience タグを指定します。独自ドメインを使う場合は `unset CYLENCLAR_HOSTNAME` を `export CYLENCLAR_HOSTNAME=calendar.example.com` のように書き換えてください。
 
 ```bash

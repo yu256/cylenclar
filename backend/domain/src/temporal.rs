@@ -1,8 +1,8 @@
 use crate::{error::RangeField, DomainError};
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Datelike, Days, Duration, Months, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
-use std::{fmt, str::FromStr};
+use std::{fmt, num::NonZeroU32, str::FromStr};
 
 const LOCAL_DATE_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
 const LOCAL_DATE_FORMAT: &str = "%Y-%m-%d";
@@ -28,7 +28,7 @@ impl LocalDate {
     }
 
     pub fn to_datetime_at_midnight(self) -> LocalDateTime {
-        LocalDateTime::new(self.0.and_hms_opt(0, 0, 0).expect("valid midnight"))
+        LocalDateTime::new(self.0.and_time(chrono::NaiveTime::MIN))
     }
 
     pub fn iso_string(self) -> impl std::fmt::Display {
@@ -270,16 +270,42 @@ pub enum RecurrenceAnchorKind {
     MonthEnd,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RecurrenceRule {
-    pub every: u32,
-    pub unit: RecurrenceUnit,
-    pub anchor_at: LocalDate,
-    #[serde(default)]
-    pub anchor_kind: RecurrenceAnchorKind,
+    every: NonZeroU32,
+    unit: RecurrenceUnit,
+    anchor_at: LocalDate,
+    anchor_kind: RecurrenceAnchorKind,
+}
+impl<'de> Deserialize<'de> for RecurrenceRule {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Rule {
+            every: u32,
+            unit: RecurrenceUnit,
+            anchor_at: LocalDate,
+            #[serde(default)]
+            anchor_kind: RecurrenceAnchorKind,
+        }
+        let rule = Rule::deserialize(deserializer)?;
+        Self::new_with_anchor_kind(rule.every, rule.unit, rule.anchor_at, rule.anchor_kind)
+            .map_err(D::Error::custom)
+    }
 }
 
 impl RecurrenceRule {
+    pub fn anchor_at(&self) -> LocalDate {
+        self.anchor_at
+    }
+
+    pub fn anchor_kind(&self) -> RecurrenceAnchorKind {
+        self.anchor_kind
+    }
+
+    pub fn unit(&self) -> RecurrenceUnit {
+        self.unit
+    }
+
     pub fn new(
         every: u32,
         unit: RecurrenceUnit,
@@ -294,10 +320,8 @@ impl RecurrenceRule {
         anchor_at: LocalDate,
         anchor_kind: RecurrenceAnchorKind,
     ) -> Result<Self, DomainError> {
-        if every == 0 {
-            return Err(DomainError::InvalidRecurrenceInterval { every });
-        }
-
+        let every =
+            NonZeroU32::new(every).ok_or(DomainError::InvalidRecurrenceInterval { every })?;
         validate_anchor_kind(unit, anchor_at, anchor_kind)?;
 
         Ok(Self {
@@ -309,86 +333,47 @@ impl RecurrenceRule {
     }
 
     pub fn occurrence_at(&self, occurrence_index: u32) -> Result<LocalDate, DomainError> {
-        match self.unit {
-            RecurrenceUnit::Days => {
-                let naive = self
-                    .anchor_at
-                    .as_naive()
-                    .checked_add_signed(Duration::days(
-                        i64::from(self.every).saturating_mul(i64::from(occurrence_index)),
-                    ))
-                    .ok_or(DomainError::InvalidRange {
-                        field: RangeField::LocalAt,
-                    })?;
-                Ok(LocalDate::new(naive))
+        let intervals = u64::from(self.every.get()) * u64::from(occurrence_index);
+        let anchor = self.anchor_at.as_naive();
+        let date = match self.unit {
+            RecurrenceUnit::Days => anchor.checked_add_days(Days::new(intervals)),
+            RecurrenceUnit::Weeks => intervals
+                .checked_mul(7)
+                .and_then(|days| anchor.checked_add_days(Days::new(days))),
+            RecurrenceUnit::Months | RecurrenceUnit::Years => {
+                let months = u32::try_from(intervals).ok().and_then(|n| {
+                    if self.unit == RecurrenceUnit::Years {
+                        n.checked_mul(12)
+                    } else {
+                        Some(n)
+                    }
+                });
+                months.and_then(|n| anchor.checked_add_months(Months::new(n)))
             }
-            RecurrenceUnit::Weeks => {
-                let naive = self
-                    .anchor_at
-                    .as_naive()
-                    .checked_add_signed(Duration::weeks(
-                        i64::from(self.every).saturating_mul(i64::from(occurrence_index)),
-                    ))
-                    .ok_or(DomainError::InvalidRange {
-                        field: RangeField::LocalAt,
-                    })?;
-                Ok(LocalDate::new(naive))
-            }
-            RecurrenceUnit::Months => Ok(LocalDate::new(add_months_with_anchor(
-                self.anchor_at.as_naive(),
-                i32::try_from(self.every.saturating_mul(occurrence_index)).unwrap_or(i32::MAX),
-                self.anchor_at.as_naive().day(),
-                self.anchor_kind,
-            ))),
-            RecurrenceUnit::Years => Ok(LocalDate::new(add_months_with_anchor(
-                self.anchor_at.as_naive(),
-                i32::try_from(
-                    self.every
-                        .saturating_mul(occurrence_index)
-                        .saturating_mul(12),
-                )
-                .unwrap_or(i32::MAX),
-                self.anchor_at.as_naive().day(),
-                self.anchor_kind,
-            ))),
-        }
+        };
+        LocalDate::from_anchor(date, self.anchor_kind)
     }
 }
 
-fn add_months_with_anchor(
-    value: NaiveDate,
-    months: i32,
-    anchor_day: u32,
-    anchor_kind: RecurrenceAnchorKind,
-) -> NaiveDate {
-    let current_year = value.year();
-    let current_month_index = i32::try_from(value.month0()).unwrap_or_default();
-    let total_months = current_year
-        .saturating_mul(12)
-        .saturating_add(current_month_index)
-        .saturating_add(months);
-    let target_year = total_months.div_euclid(12);
-    let target_month = u32::try_from(total_months.rem_euclid(12)).unwrap_or_default() + 1;
-    let target_day = match anchor_kind {
-        RecurrenceAnchorKind::ExactDay => anchor_day.min(days_in_month(target_year, target_month)),
-        RecurrenceAnchorKind::MonthStart => 1,
-        RecurrenceAnchorKind::MonthEnd => days_in_month(target_year, target_month),
-    };
-    NaiveDate::from_ymd_opt(target_year, target_month, target_day).expect("valid clamped date")
-}
-
-fn days_in_month(year: i32, month: u32) -> u32 {
-    let first_of_next_month = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1)
-    } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1)
+impl LocalDate {
+    pub(crate) fn from_anchor(
+        date: Option<NaiveDate>,
+        kind: RecurrenceAnchorKind,
+    ) -> Result<Self, DomainError> {
+        date.and_then(|date| match kind {
+            RecurrenceAnchorKind::ExactDay => Some(date),
+            RecurrenceAnchorKind::MonthStart => date.with_day(1),
+            RecurrenceAnchorKind::MonthEnd => {
+                let month = chrono::Month::try_from(date.month() as u8).ok()?;
+                date.with_day(u32::from(month.num_days(date.year())?))
+            }
+        })
+        .map(Self)
+        .ok_or(DomainError::InvalidRange {
+            field: RangeField::LocalAt,
+        })
     }
-    .expect("next month exists");
-
-    (first_of_next_month - Duration::days(1)).day()
 }
-
-use chrono::Datelike;
 
 fn validate_anchor_kind(
     unit: RecurrenceUnit,
@@ -410,8 +395,10 @@ fn validate_anchor_kind(
             Ok(())
         }
         (RecurrenceUnit::Months, RecurrenceAnchorKind::MonthEnd)
-            if anchor_at.as_naive().day()
-                == days_in_month(anchor_at.as_naive().year(), anchor_at.as_naive().month()) =>
+            if anchor_at
+                .as_naive()
+                .succ_opt()
+                .is_none_or(|date| date.day() == 1) =>
         {
             Ok(())
         }
@@ -438,6 +425,28 @@ mod tests {
     use crate::DomainError;
     use rstest::rstest;
 
+    #[rstest]
+    #[case(r#"{"every":0,"unit":"months","anchor_at":"2026-02-15"}"#)]
+    #[case(r#"{"every":1,"unit":"months","anchor_at":"2026-02-15","anchor_kind":"month_end"}"#)]
+    fn invalid_persisted_recurrence_is_rejected(#[case] json: &str) {
+        assert!(simd_json::from_slice::<RecurrenceRule>(&mut json.as_bytes().to_vec()).is_err());
+    }
+
+    #[rstest]
+    #[case(RecurrenceUnit::Days)]
+    #[case(RecurrenceUnit::Weeks)]
+    #[case(RecurrenceUnit::Months)]
+    #[case(RecurrenceUnit::Years)]
+    fn out_of_range_occurrence_returns_a_date_error(#[case] unit: RecurrenceUnit) {
+        let rule =
+            RecurrenceRule::new(u32::MAX, unit, LocalDate::parse("2026-01-01").unwrap()).unwrap();
+        assert_eq!(
+            rule.occurrence_at(u32::MAX),
+            Err(DomainError::InvalidRange {
+                field: RangeField::LocalAt
+            })
+        );
+    }
     #[rstest]
     #[case::valid("Asia/Tokyo", Ok(TimezoneId::parse("Asia/Tokyo").unwrap()))]
     #[case::invalid(

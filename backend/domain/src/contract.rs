@@ -6,7 +6,7 @@ use crate::{
     Month, NotificationPreferences, NotificationTarget, RecurrenceAnchorKind, RecurrenceRule,
     RecurrenceUnit, TimezoneId, UserId, UtcDateTime,
 };
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Datelike, Duration, Months};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
@@ -35,17 +35,15 @@ pub enum OccurrenceKind {
 
 impl OccurrenceKind {
     pub fn default_lead_time(self) -> NotificationLeadTime {
-        let minutes = match self {
-            Self::FreeTrialEnd => 0,                // at event time
-            Self::FirstCharge => 6 * 60,            // 6 hours
-            Self::CancellationDeadline => 3 * 1440, // 3 days
-            Self::Billing => 2 * 1440,              // 2 days
-            Self::Renewal => 3 * 1440,              // 3 days
-            Self::CancellationScheduled => 1440,    // 1 day
-            Self::ServiceEnd => 3 * 1440,           // 3 days
-        };
-        // Safety: all values are well within MAX_NOTIFICATION_MINUTES
-        NotificationLeadTime::new(minutes).unwrap()
+        match self {
+            Self::FreeTrialEnd => NotificationLeadTime::AT_EVENT,
+            Self::FirstCharge => NotificationLeadTime::SIX_HOURS,
+            Self::CancellationScheduled => NotificationLeadTime::ONE_DAY,
+            Self::Billing => NotificationLeadTime::TWO_DAYS,
+            Self::Renewal | Self::CancellationDeadline | Self::ServiceEnd => {
+                NotificationLeadTime::THREE_DAYS
+            }
+        }
     }
 }
 
@@ -182,12 +180,15 @@ impl ContractAutoSchedule {
             (ContractBillingCadence::Monthly, ContractBillingAnchorKind::MonthStart) => (
                 RecurrenceUnit::Months,
                 RecurrenceAnchorKind::MonthStart,
-                current_or_next_month_start(first_charge_at),
+                current_or_next_month_start(first_charge_at)?,
             ),
             (ContractBillingCadence::Monthly, ContractBillingAnchorKind::MonthEnd) => (
                 RecurrenceUnit::Months,
                 RecurrenceAnchorKind::MonthEnd,
-                current_month_end(first_charge_at),
+                LocalDate::from_anchor(
+                    Some(first_charge_at.as_naive()),
+                    RecurrenceAnchorKind::MonthEnd,
+                )?,
             ),
             (ContractBillingCadence::Yearly, ContractBillingAnchorKind::ChargeDay) => (
                 RecurrenceUnit::Years,
@@ -307,6 +308,7 @@ impl Amount {
             }),
         }
     }
+
     pub fn value(&self) -> Decimal {
         self.0
     }
@@ -337,74 +339,35 @@ impl BillingCycleCount {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum PhaseDuration {
-    Limited { cycles: BillingCycleCount },
-    Ongoing,
+#[serde(deny_unknown_fields)]
+pub struct Money {
+    pub amount: Amount,
+    pub currency: CurrencyCode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PricingPhase {
-    pub amount: Amount,
-    pub currency: CurrencyCode,
-    pub duration: PhaseDuration,
+#[serde(deny_unknown_fields)]
+pub struct LimitedPrice {
+    pub price: Money,
+    pub cycles: BillingCycleCount,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(transparent)]
-pub struct PricingSchedule(Vec<PricingPhase>);
-
-impl<'de> serde::Deserialize<'de> for PricingSchedule {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let phases = Vec::<PricingPhase>::deserialize(deserializer)?;
-        PricingSchedule::new(phases).map_err(serde::de::Error::custom)
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PricingSchedule {
+    pub limited: Vec<LimitedPrice>,
+    pub ongoing: Money,
 }
 
 impl PricingSchedule {
-    pub fn new(phases: Vec<PricingPhase>) -> Result<Self, DomainError> {
-        if phases.is_empty() {
-            return Err(DomainError::EmptyPricingSchedule);
-        }
-        for (i, phase) in phases.iter().enumerate() {
-            let is_last = i == phases.len() - 1;
-            match (&phase.duration, is_last) {
-                (PhaseDuration::Ongoing, false) => return Err(DomainError::OngoingPhaseMustBeLast),
-                (PhaseDuration::Limited { .. }, true) => {
-                    return Err(DomainError::LastPhaseMustBeOngoing)
-                }
-                _ => {}
+    pub fn price_at_cycle(&self, mut index: u32) -> Money {
+        for phase in &self.limited {
+            if index < phase.cycles.get() {
+                return phase.price;
             }
+            index -= phase.cycles.get();
         }
-        Ok(Self(phases))
-    }
-
-    pub fn amount_at_cycle(&self, cycle_index: u32) -> (Amount, CurrencyCode) {
-        let mut remaining = cycle_index;
-        for phase in &self.0 {
-            match phase.duration {
-                PhaseDuration::Limited { cycles } => {
-                    if remaining < cycles.get() {
-                        return (phase.amount, phase.currency);
-                    }
-                    remaining -= cycles.get();
-                }
-                PhaseDuration::Ongoing => return (phase.amount, phase.currency),
-            }
-        }
-        unreachable!("PricingSchedule invariant guarantees last phase is Ongoing")
-    }
-
-    pub fn ongoing_snapshot(&self) -> (Amount, CurrencyCode) {
-        let last = self.0.last().unwrap();
-        (last.amount, last.currency)
-    }
-
-    pub fn phases(&self) -> &[PricingPhase] {
-        &self.0
+        self.ongoing
     }
 }
 
@@ -420,6 +383,7 @@ impl NaturalKey {
     ) -> Self {
         Self(format!("{contract_id}:{kind:?}:{}", occurs_at.iso_string()).to_lowercase())
     }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -775,8 +739,7 @@ impl ContractOccurrence {
         occurrence_kind: OccurrenceKind,
         occurs_local_at: LocalDateTime,
         timezone_id: TimezoneId,
-        amount_snapshot: Option<Amount>,
-        currency_snapshot: Option<CurrencyCode>,
+        price: Option<Money>,
         terms_version: u32,
         now: UtcDateTime,
     ) -> Self {
@@ -797,8 +760,8 @@ impl ContractOccurrence {
             projection_state: ProjectionState::Active,
             action_state,
             notification_minutes_before,
-            amount_snapshot,
-            currency_snapshot,
+            amount_snapshot: price.map(|p| p.amount),
+            currency_snapshot: price.map(|p| p.currency),
             terms_version,
             natural_key: NaturalKey::for_occurrence(contract_id, occurrence_kind, occurs_local_at),
             created_at: now,
@@ -844,7 +807,7 @@ impl ContractOccurrence {
         next_state: OccurrenceActionState,
         now: UtcDateTime,
     ) -> Result<(), DomainError> {
-        let is_valid = allowed_action_states(self.occurrence_kind).contains(&next_state);
+        let is_valid = next_state.is_pending() || next_state == self.completed_state();
         if !is_valid {
             return Err(DomainError::InvalidActionTransition {
                 from: ActionState::Occurrence(self.action_state),
@@ -919,24 +882,12 @@ impl ContractRecord {
     }
 }
 
-fn current_or_next_month_start(value: LocalDate) -> LocalDate {
+fn current_or_next_month_start(value: LocalDate) -> Result<LocalDate, DomainError> {
     let date = value.as_naive();
-    let target = if date.day() == 1 {
-        date
-    } else {
-        let (year, month) = if date.month() == 12 {
-            (date.year() + 1, 1)
-        } else {
-            (date.year(), date.month() + 1)
-        };
-        NaiveDate::from_ymd_opt(year, month, 1).expect("valid month start")
-    };
-    LocalDate::new(target)
-}
-
-fn current_month_end(value: LocalDate) -> LocalDate {
-    let date = value.as_naive();
-    LocalDate::new(month_end(date.year(), date.month()))
+    LocalDate::from_anchor(
+        date.checked_add_months(Months::new(u32::from(date.day() != 1))),
+        RecurrenceAnchorKind::MonthStart,
+    )
 }
 
 fn previous_schedule_anchor(
@@ -944,61 +895,21 @@ fn previous_schedule_anchor(
     unit: RecurrenceUnit,
     anchor_kind: RecurrenceAnchorKind,
 ) -> Result<LocalDate, DomainError> {
-    match unit {
-        RecurrenceUnit::Months => Ok(LocalDate::new(shift_months(
-            value.as_naive(),
-            -1,
-            value.as_naive().day(),
-            anchor_kind,
-        ))),
-        RecurrenceUnit::Years => Ok(LocalDate::new(shift_months(
-            value.as_naive(),
-            -12,
-            value.as_naive().day(),
-            anchor_kind,
-        ))),
-        RecurrenceUnit::Days | RecurrenceUnit::Weeks => Err(DomainError::InvalidRecurrenceAnchor {
-            unit,
-            anchor_kind,
-            anchor_at: value.iso_string().to_string(),
-        }),
-    }
-}
-
-fn shift_months(
-    value: NaiveDate,
-    months: i32,
-    anchor_day: u32,
-    anchor_kind: RecurrenceAnchorKind,
-) -> NaiveDate {
-    let current_year = value.year();
-    let current_month_index = i32::try_from(value.month0()).unwrap_or_default();
-    let total_months = current_year
-        .saturating_mul(12)
-        .saturating_add(current_month_index)
-        .saturating_add(months);
-    let target_year = total_months.div_euclid(12);
-    let target_month = u32::try_from(total_months.rem_euclid(12)).unwrap_or_default() + 1;
-    let target_day = match anchor_kind {
-        RecurrenceAnchorKind::ExactDay => anchor_day.min(days_in_month(target_year, target_month)),
-        RecurrenceAnchorKind::MonthStart => 1,
-        RecurrenceAnchorKind::MonthEnd => days_in_month(target_year, target_month),
+    let months = match unit {
+        RecurrenceUnit::Months => 1,
+        RecurrenceUnit::Years => 12,
+        RecurrenceUnit::Days | RecurrenceUnit::Weeks => {
+            return Err(DomainError::InvalidRecurrenceAnchor {
+                unit,
+                anchor_kind,
+                anchor_at: value.iso_string().to_string(),
+            })
+        }
     };
-    NaiveDate::from_ymd_opt(target_year, target_month, target_day).expect("valid target date")
-}
-
-fn days_in_month(year: i32, month: u32) -> u32 {
-    month_end(year, month).day()
-}
-
-fn month_end(year: i32, month: u32) -> NaiveDate {
-    let first_of_next_month = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1)
-    } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1)
-    }
-    .expect("next month exists");
-    first_of_next_month - Duration::days(1)
+    LocalDate::from_anchor(
+        value.as_naive().checked_sub_months(Months::new(months)),
+        anchor_kind,
+    )
 }
 
 fn decisive_deadline_cap(
@@ -1079,18 +990,8 @@ pub fn project_contract_occurrences(
 
     let mut occurrences = Vec::new();
     let pricing = contract.pricing_schedule.as_ref();
-    let (ongoing_amount, ongoing_currency) = pricing
-        .map(|ps| {
-            let (a, c) = ps.ongoing_snapshot();
-            (Some(a), Some(c))
-        })
-        .unwrap_or((None, None));
-    let (first_cycle_amount, first_cycle_currency) = pricing
-        .map(|ps| {
-            let (a, c) = ps.amount_at_cycle(0);
-            (Some(a), Some(c))
-        })
-        .unwrap_or((None, None));
+    let ongoing = pricing.map(|schedule| schedule.ongoing);
+    let first = pricing.map(|schedule| schedule.price_at_cycle(0));
 
     push_one_off(
         &mut occurrences,
@@ -1100,8 +1001,7 @@ pub fn project_contract_occurrences(
         terms.free_trial_end_at.map(|d| d.to_datetime_at_midnight()),
         horizon_start,
         effective_end,
-        ongoing_amount,
-        ongoing_currency,
+        ongoing,
         now,
     );
     push_one_off(
@@ -1112,8 +1012,7 @@ pub fn project_contract_occurrences(
         terms.first_charge_at.map(|d| d.to_datetime_at_midnight()),
         horizon_start,
         effective_end,
-        first_cycle_amount,
-        first_cycle_currency,
+        first,
         now,
     );
     match terms.cancellation_deadline {
@@ -1128,8 +1027,7 @@ pub fn project_contract_occurrences(
                     Some(deadline_at),
                     horizon_start,
                     effective_end,
-                    ongoing_amount,
-                    ongoing_currency,
+                    ongoing,
                     now,
                 );
             }
@@ -1147,8 +1045,7 @@ pub fn project_contract_occurrences(
                 rule,
                 horizon_start,
                 recurring_end,
-                ongoing_amount,
-                ongoing_currency,
+                ongoing,
                 now,
             )?;
         }
@@ -1161,8 +1058,7 @@ pub fn project_contract_occurrences(
                 Some(at),
                 horizon_start,
                 effective_end,
-                ongoing_amount,
-                ongoing_currency,
+                ongoing,
                 now,
             );
         }
@@ -1178,8 +1074,7 @@ pub fn project_contract_occurrences(
             .map(|d| d.to_datetime_at_midnight()),
         horizon_start,
         effective_end,
-        ongoing_amount,
-        ongoing_currency,
+        ongoing,
         now,
     );
     push_one_off(
@@ -1190,8 +1085,7 @@ pub fn project_contract_occurrences(
         terms.service_end_at.map(|d| d.to_datetime_at_midnight()),
         horizon_start,
         effective_end,
-        ongoing_amount,
-        ongoing_currency,
+        ongoing,
         now,
     );
 
@@ -1202,7 +1096,7 @@ pub fn project_contract_occurrences(
                 contract,
                 terms,
                 OccurrenceKind::Billing,
-                if terms.first_charge_at == Some(rule.anchor_at) {
+                if terms.first_charge_at == Some(rule.anchor_at()) {
                     1
                 } else {
                     0
@@ -1210,9 +1104,6 @@ pub fn project_contract_occurrences(
                 rule,
                 horizon_start,
                 recurring_end,
-                ongoing_amount,
-                ongoing_currency,
-                pricing,
                 now,
             )?;
         }
@@ -1226,9 +1117,6 @@ pub fn project_contract_occurrences(
                 rule,
                 horizon_start,
                 recurring_end,
-                ongoing_amount,
-                ongoing_currency,
-                None,
                 now,
             )?;
         }
@@ -1247,8 +1135,7 @@ fn push_one_off(
     occurs_local_at: Option<LocalDateTime>,
     horizon_start: LocalDateTime,
     horizon_end: LocalDateTime,
-    amount_snapshot: Option<Amount>,
-    currency_snapshot: Option<CurrencyCode>,
+    price: Option<Money>,
     now: UtcDateTime,
 ) {
     if let Some(occurs_local_at) = occurs_local_at {
@@ -1259,8 +1146,7 @@ fn push_one_off(
                 occurrence_kind,
                 occurs_local_at,
                 terms.timezone_id,
-                amount_snapshot,
-                currency_snapshot,
+                price,
                 terms.version,
                 now,
             ));
@@ -1278,9 +1164,6 @@ fn push_recurring(
     recurrence_rule: &RecurrenceRule,
     horizon_start: LocalDateTime,
     horizon_end: LocalDateTime,
-    amount_snapshot: Option<Amount>,
-    currency_snapshot: Option<CurrencyCode>,
-    per_cycle_pricing: Option<&PricingSchedule>,
     now: UtcDateTime,
 ) -> Result<(), DomainError> {
     let mut emitted = 0usize;
@@ -1292,21 +1175,20 @@ fn push_recurring(
             break;
         }
         if current_at >= horizon_start {
-            let (amt, cur) = match per_cycle_pricing {
-                Some(ps) => {
-                    let (a, c) = ps.amount_at_cycle(occurrence_index);
-                    (Some(a), Some(c))
+            let price = contract.pricing_schedule.as_ref().map(|schedule| {
+                if occurrence_kind == OccurrenceKind::Billing {
+                    schedule.price_at_cycle(occurrence_index)
+                } else {
+                    schedule.ongoing
                 }
-                None => (amount_snapshot, currency_snapshot),
-            };
+            });
             occurrences.push(ContractOccurrence::projected(
                 contract.owner_id,
                 contract.id,
                 occurrence_kind,
                 current_at,
                 terms.timezone_id,
-                amt,
-                cur,
+                price,
                 terms.version,
                 now,
             ));
@@ -1326,8 +1208,7 @@ fn push_deadline_from_renewal(
     renewal_rule: &RecurrenceRule,
     horizon_start: LocalDateTime,
     horizon_end: LocalDateTime,
-    amount_snapshot: Option<Amount>,
-    currency_snapshot: Option<CurrencyCode>,
+    price: Option<Money>,
     now: UtcDateTime,
 ) -> Result<(), DomainError> {
     let mut occurrence_index: u32 = 1;
@@ -1346,8 +1227,7 @@ fn push_deadline_from_renewal(
                 OccurrenceKind::CancellationDeadline,
                 deadline_at,
                 terms.timezone_id,
-                amount_snapshot,
-                currency_snapshot,
+                price,
                 terms.version,
                 now,
             ));
@@ -1369,33 +1249,16 @@ fn default_action_state() -> OccurrenceActionState {
     OccurrenceActionState::Pending
 }
 
-fn completed_action_state(occurrence_kind: OccurrenceKind) -> OccurrenceActionState {
-    let states = allowed_action_states(occurrence_kind);
-    states[states.len() - 1]
-}
-
-fn allowed_action_states(occurrence_kind: OccurrenceKind) -> &'static [OccurrenceActionState] {
-    match occurrence_kind {
-        OccurrenceKind::Billing | OccurrenceKind::FirstCharge => {
-            &[OccurrenceActionState::Pending, OccurrenceActionState::Paid]
-        }
-        OccurrenceKind::Renewal => &[
-            OccurrenceActionState::Pending,
-            OccurrenceActionState::Renewed,
-        ],
+fn completed_action_state(kind: OccurrenceKind) -> OccurrenceActionState {
+    match kind {
+        OccurrenceKind::Billing | OccurrenceKind::FirstCharge => OccurrenceActionState::Paid,
+        OccurrenceKind::Renewal => OccurrenceActionState::Renewed,
         OccurrenceKind::CancellationDeadline
         | OccurrenceKind::CancellationScheduled
-        | OccurrenceKind::ServiceEnd => &[
-            OccurrenceActionState::Pending,
-            OccurrenceActionState::CancellationDone,
-        ],
-        OccurrenceKind::FreeTrialEnd => &[
-            OccurrenceActionState::Pending,
-            OccurrenceActionState::Completed,
-        ],
+        | OccurrenceKind::ServiceEnd => OccurrenceActionState::CancellationDone,
+        OccurrenceKind::FreeTrialEnd => OccurrenceActionState::Completed,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1418,12 +1281,12 @@ mod tests {
         fn from(value: DerivedContractSchedule) -> Self {
             Self {
                 first_charge_at: value.first_charge_at,
-                billing_anchor_at: value.billing_rule.anchor_at,
-                billing_unit: value.billing_rule.unit,
-                billing_anchor_kind: value.billing_rule.anchor_kind,
-                renewal_anchor_at: value.renewal_rule.anchor_at,
-                renewal_unit: value.renewal_rule.unit,
-                renewal_anchor_kind: value.renewal_rule.anchor_kind,
+                billing_anchor_at: value.billing_rule.anchor_at(),
+                billing_unit: value.billing_rule.unit(),
+                billing_anchor_kind: value.billing_rule.anchor_kind(),
+                renewal_anchor_at: value.renewal_rule.anchor_at(),
+                renewal_unit: value.renewal_rule.unit(),
+                renewal_anchor_kind: value.renewal_rule.anchor_kind(),
             }
         }
     }
@@ -1434,14 +1297,13 @@ mod tests {
             "Streaming",
             None,
             ContractState::Trial,
-            Some(
-                PricingSchedule::new(vec![PricingPhase {
+            Some(PricingSchedule {
+                limited: vec![],
+                ongoing: Money {
                     amount: Amount::parse(Trimmed("9.99".into())).unwrap(),
                     currency: CurrencyCode::parse(Trimmed("USD".into())).unwrap().unwrap(),
-                    duration: PhaseDuration::Ongoing,
-                }])
-                .unwrap(),
-            ),
+                },
+            }),
             now,
         )
         .unwrap()
@@ -1788,8 +1650,10 @@ mod tests {
             OccurrenceKind::Billing,
             LocalDateTime::parse("2026-03-15T09:00:00").unwrap(),
             TimezoneId::parse("Asia/Tokyo").unwrap(),
-            Some(Amount::parse(Trimmed("9.99".into())).unwrap()),
-            CurrencyCode::parse(Trimmed("USD".into())).unwrap(),
+            Some(Money {
+                amount: Amount::parse(Trimmed("9.99".into())).unwrap(),
+                currency: CurrencyCode::Usd,
+            }),
             1,
             now,
         );
@@ -1810,8 +1674,10 @@ mod tests {
             OccurrenceKind::Billing,
             LocalDateTime::parse("2026-03-01T00:00:00").unwrap(),
             TimezoneId::parse("Asia/Tokyo").unwrap(),
-            Some(Amount::parse(Trimmed("9.99".into())).unwrap()),
-            CurrencyCode::parse(Trimmed("USD".into())).unwrap(),
+            Some(Money {
+                amount: Amount::parse(Trimmed("9.99".into())).unwrap(),
+                currency: CurrencyCode::Usd,
+            }),
             1,
             now,
         );
@@ -1828,8 +1694,10 @@ mod tests {
             OccurrenceKind::Billing,
             LocalDateTime::parse("2026-03-15T00:00:00").unwrap(),
             TimezoneId::parse("Asia/Tokyo").unwrap(),
-            Some(Amount::parse(Trimmed("9.99".into())).unwrap()),
-            CurrencyCode::parse(Trimmed("USD".into())).unwrap(),
+            Some(Money {
+                amount: Amount::parse(Trimmed("9.99".into())).unwrap(),
+                currency: CurrencyCode::Usd,
+            }),
             1,
             now,
         );
@@ -1847,7 +1715,6 @@ mod tests {
             LocalDateTime::parse("2026-03-01T00:00:00").unwrap(),
             TimezoneId::parse("Asia/Tokyo").unwrap(),
             None,
-            CurrencyCode::parse(Trimmed("USD".into())).unwrap(),
             1,
             now,
         );
@@ -1865,7 +1732,6 @@ mod tests {
             LocalDateTime::parse("2026-03-01T00:00:00").unwrap(),
             TimezoneId::parse("Asia/Tokyo").unwrap(),
             None,
-            CurrencyCode::parse(Trimmed("USD".into())).unwrap(),
             1,
             now,
         );
@@ -1883,7 +1749,6 @@ mod tests {
             LocalDateTime::parse("2026-03-01T00:00:00").unwrap(),
             TimezoneId::parse("Asia/Tokyo").unwrap(),
             None,
-            CurrencyCode::parse(Trimmed("USD".into())).unwrap(),
             1,
             now,
         );
@@ -1903,8 +1768,10 @@ mod tests {
             OccurrenceKind::Billing,
             LocalDateTime::parse("2026-03-15T09:00:00").unwrap(),
             TimezoneId::parse("Asia/Tokyo").unwrap(),
-            Some(Amount::parse(Trimmed("9.99".into())).unwrap()),
-            CurrencyCode::parse(Trimmed("USD".into())).unwrap(),
+            Some(Money {
+                amount: Amount::parse(Trimmed("9.99".into())).unwrap(),
+                currency: CurrencyCode::Usd,
+            }),
             1,
             now,
         );
@@ -2006,14 +1873,13 @@ mod tests {
                 "Updated",
                 Some("notes".to_owned()),
                 ContractState::Active,
-                Some(
-                    PricingSchedule::new(vec![PricingPhase {
+                Some(PricingSchedule {
+                    limited: vec![],
+                    ongoing: Money {
                         amount: Amount::parse(Trimmed("19.99".into())).unwrap(),
                         currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-                        duration: PhaseDuration::Ongoing,
-                    }])
-                    .unwrap(),
-                ),
+                    },
+                }),
                 ContractTermsInput {
                     timezone_id: TimezoneId::parse("UTC").unwrap(),
                     schedule_config: ContractScheduleConfig::None,
@@ -2047,7 +1913,6 @@ mod tests {
             occurrence_kind,
             LocalDateTime::parse("2026-03-15T09:00:00").unwrap(),
             TimezoneId::parse("Asia/Tokyo").unwrap(),
-            None,
             None,
             1,
             now,
@@ -2432,7 +2297,6 @@ mod tests {
             LocalDateTime::parse("2026-04-01T00:00:00").unwrap(),
             TimezoneId::parse("Asia/Tokyo").unwrap(),
             None,
-            None,
             1,
             now,
         );
@@ -2447,7 +2311,6 @@ mod tests {
             kind,
             LocalDateTime::parse("2026-04-01T00:00:00").unwrap(),
             TimezoneId::parse("Asia/Tokyo").unwrap(),
-            None,
             None,
             1,
             now,
@@ -2719,14 +2582,13 @@ mod tests {
             "Service",
             None,
             ContractState::Active,
-            Some(
-                PricingSchedule::new(vec![PricingPhase {
+            Some(PricingSchedule {
+                limited: vec![],
+                ongoing: Money {
                     amount: Amount::parse(Trimmed("10.00".into())).unwrap(),
                     currency: CurrencyCode::parse(Trimmed("USD".into())).unwrap().unwrap(),
-                    duration: PhaseDuration::Ongoing,
-                }])
-                .unwrap(),
-            ),
+                },
+            }),
             now,
         )
         .unwrap();
@@ -2815,14 +2677,13 @@ mod tests {
             "Service",
             None,
             ContractState::Active,
-            Some(
-                PricingSchedule::new(vec![PricingPhase {
+            Some(PricingSchedule {
+                limited: vec![],
+                ongoing: Money {
                     amount: Amount::parse(Trimmed("10.00".into())).unwrap(),
                     currency: CurrencyCode::parse(Trimmed("USD".into())).unwrap().unwrap(),
-                    duration: PhaseDuration::Ongoing,
-                }])
-                .unwrap(),
-            ),
+                },
+            }),
             now,
         )
         .unwrap();
@@ -2880,14 +2741,13 @@ mod tests {
             "Service",
             None,
             ContractState::Active,
-            Some(
-                PricingSchedule::new(vec![PricingPhase {
+            Some(PricingSchedule {
+                limited: vec![],
+                ongoing: Money {
                     amount: Amount::parse(Trimmed("10.00".into())).unwrap(),
                     currency: CurrencyCode::parse(Trimmed("USD".into())).unwrap().unwrap(),
-                    duration: PhaseDuration::Ongoing,
-                }])
-                .unwrap(),
-            ),
+                },
+            }),
             now,
         )
         .unwrap();
@@ -2952,14 +2812,13 @@ mod tests {
             "Service",
             None,
             ContractState::Active,
-            Some(
-                PricingSchedule::new(vec![PricingPhase {
+            Some(PricingSchedule {
+                limited: vec![],
+                ongoing: Money {
                     amount: Amount::parse(Trimmed("10.00".into())).unwrap(),
                     currency: CurrencyCode::parse(Trimmed("USD".into())).unwrap().unwrap(),
-                    duration: PhaseDuration::Ongoing,
-                }])
-                .unwrap(),
-            ),
+                },
+            }),
             now,
         )
         .unwrap();
@@ -3258,170 +3117,33 @@ mod tests {
         assert_eq!(deadline_dates, vec!["2026-03-14T18:00:00"]);
     }
 
-    // ── PricingSchedule invariant tests ──────────────────────────────
-
     #[test]
-    fn pricing_schedule_rejects_empty_phases() {
-        let result = PricingSchedule::new(vec![]);
-        assert_eq!(result, Err(DomainError::EmptyPricingSchedule));
-    }
-
-    #[test]
-    fn pricing_schedule_rejects_last_phase_limited() {
-        let result = PricingSchedule::new(vec![PricingPhase {
-            amount: Amount::parse(Trimmed("100".into())).unwrap(),
-            currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-            duration: PhaseDuration::Limited {
-                cycles: BillingCycleCount::new(3).unwrap(),
-            },
-        }]);
-        assert_eq!(result, Err(DomainError::LastPhaseMustBeOngoing));
-    }
-
-    #[test]
-    fn pricing_schedule_rejects_ongoing_in_middle() {
-        let result = PricingSchedule::new(vec![
-            PricingPhase {
-                amount: Amount::parse(Trimmed("100".into())).unwrap(),
-                currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-                duration: PhaseDuration::Ongoing,
-            },
-            PricingPhase {
-                amount: Amount::parse(Trimmed("200".into())).unwrap(),
-                currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-                duration: PhaseDuration::Ongoing,
-            },
-        ]);
-        assert_eq!(result, Err(DomainError::OngoingPhaseMustBeLast));
-    }
-
-    #[test]
-    fn pricing_schedule_accepts_single_ongoing() {
-        let result = PricingSchedule::new(vec![PricingPhase {
-            amount: Amount::parse(Trimmed("500".into())).unwrap(),
-            currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-            duration: PhaseDuration::Ongoing,
-        }]);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn pricing_schedule_accepts_limited_then_ongoing() {
-        let result = PricingSchedule::new(vec![
-            PricingPhase {
-                amount: Amount::parse(Trimmed("500".into())).unwrap(),
-                currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-                duration: PhaseDuration::Limited {
-                    cycles: BillingCycleCount::new(3).unwrap(),
-                },
-            },
-            PricingPhase {
-                amount: Amount::parse(Trimmed("1000".into())).unwrap(),
-                currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-                duration: PhaseDuration::Ongoing,
-            },
-        ]);
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn pricing_schedule_deserialization_validates_invariants() {
-        // Empty array should fail deserialization
-        let mut bytes = b"[]".to_vec();
-        let result: Result<PricingSchedule, _> = simd_json::serde::from_slice(&mut bytes);
-        assert!(result.is_err());
-
-        // Last phase limited should fail deserialization
-        let mut bytes =
-            br#"[{"amount":"100","currency":"JPY","duration":{"type":"limited","cycles":3}}]"#
-                .to_vec();
-        let result: Result<PricingSchedule, _> = simd_json::serde::from_slice(&mut bytes);
-        assert!(result.is_err());
-
-        // Valid single ongoing should succeed
-        let mut bytes =
-            br#"[{"amount":"500","currency":"JPY","duration":{"type":"ongoing"}}]"#.to_vec();
-        let result: Result<PricingSchedule, _> = simd_json::serde::from_slice(&mut bytes);
-        assert!(result.is_ok());
-    }
-
-    // ── amount_at_cycle tests ────────────────────────────────────────
-
-    #[test]
-    fn amount_at_cycle_single_ongoing_returns_same_amount() {
-        let ps = PricingSchedule::new(vec![PricingPhase {
-            amount: Amount::parse(Trimmed("1000".into())).unwrap(),
-            currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-            duration: PhaseDuration::Ongoing,
-        }])
-        .unwrap();
-
-        for i in 0..5 {
-            let (amt, _) = ps.amount_at_cycle(i);
-            assert_eq!(amt, Amount::parse(Trimmed("1000".into())).unwrap());
-        }
-    }
-
-    #[test]
-    fn amount_at_cycle_multi_phase_returns_correct_amounts() {
-        let ps = PricingSchedule::new(vec![
-            PricingPhase {
-                amount: Amount::parse(Trimmed("500".into())).unwrap(),
-                currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-                duration: PhaseDuration::Limited {
-                    cycles: BillingCycleCount::new(3).unwrap(),
-                },
-            },
-            PricingPhase {
-                amount: Amount::parse(Trimmed("1000".into())).unwrap(),
-                currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-                duration: PhaseDuration::Ongoing,
-            },
-        ])
-        .unwrap();
-
-        // Cycles 0, 1, 2 → phase 0 (Limited 3)
-        for i in 0..3 {
-            let (amt, _) = ps.amount_at_cycle(i);
-            assert_eq!(
-                amt,
-                Amount::parse(Trimmed("500".into())).unwrap(),
-                "cycle {i}"
-            );
-        }
-        // Cycles 3+ → phase 1 (Ongoing)
-        for i in 3..6 {
-            let (amt, _) = ps.amount_at_cycle(i);
-            assert_eq!(
-                amt,
-                Amount::parse(Trimmed("1000".into())).unwrap(),
-                "cycle {i}"
-            );
-        }
-    }
-
-    #[test]
-    fn amount_at_cycle_at_boundary() {
-        let ps = PricingSchedule::new(vec![
-            PricingPhase {
-                amount: Amount::parse(Trimmed("100".into())).unwrap(),
-                currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-                duration: PhaseDuration::Limited {
+    fn price_changes_after_each_limited_period() {
+        let price = |amount: &str, currency| Money {
+            amount: Amount::parse(Trimmed(amount.to_owned())).unwrap(),
+            currency,
+        };
+        let free = price("0", CurrencyCode::Jpy);
+        let reduced = price("1.23", CurrencyCode::Usd);
+        let regular = price("980", CurrencyCode::Jpy);
+        let schedule = PricingSchedule {
+            limited: vec![
+                LimitedPrice {
+                    price: free,
                     cycles: BillingCycleCount::new(1).unwrap(),
                 },
-            },
-            PricingPhase {
-                amount: Amount::parse(Trimmed("200".into())).unwrap(),
-                currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-                duration: PhaseDuration::Ongoing,
-            },
-        ])
-        .unwrap();
-
-        let (amt0, _) = ps.amount_at_cycle(0);
-        assert_eq!(amt0, Amount::parse(Trimmed("100".into())).unwrap());
-        let (amt1, _) = ps.amount_at_cycle(1);
-        assert_eq!(amt1, Amount::parse(Trimmed("200".into())).unwrap());
+                LimitedPrice {
+                    price: reduced,
+                    cycles: BillingCycleCount::new(3).unwrap(),
+                },
+            ],
+            ongoing: regular,
+        };
+        assert_eq!(schedule.price_at_cycle(0), free);
+        assert_eq!(schedule.price_at_cycle(1), reduced);
+        assert_eq!(schedule.price_at_cycle(3), reduced);
+        assert_eq!(schedule.price_at_cycle(4), regular);
+        assert_eq!(schedule.price_at_cycle(u32::MAX), regular);
     }
 
     // ── Projection with multi-phase billing ──────────────────────────
@@ -3429,21 +3151,19 @@ mod tests {
     #[test]
     fn projection_multi_phase_billing_gets_correct_snapshots() {
         let now = UtcDateTime::parse("2026-03-01T00:00:00Z").unwrap();
-        let ps = PricingSchedule::new(vec![
-            PricingPhase {
-                amount: Amount::parse(Trimmed("500".into())).unwrap(),
-                currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-                duration: PhaseDuration::Limited {
-                    cycles: BillingCycleCount::new(2).unwrap(),
+        let ps = PricingSchedule {
+            limited: vec![LimitedPrice {
+                price: Money {
+                    amount: Amount::parse(Trimmed("500".into())).unwrap(),
+                    currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
                 },
-            },
-            PricingPhase {
+                cycles: BillingCycleCount::new(2).unwrap(),
+            }],
+            ongoing: Money {
                 amount: Amount::parse(Trimmed("1000".into())).unwrap(),
                 currency: CurrencyCode::parse(Trimmed("JPY".into())).unwrap().unwrap(),
-                duration: PhaseDuration::Ongoing,
             },
-        ])
-        .unwrap();
+        };
         let contract = Contract::new(
             UserId::new(),
             "Service",
@@ -3500,7 +3220,7 @@ mod tests {
             })
             .collect();
 
-        // first_charge_at = billing_rule.anchor_at → start_index = 1
+        // first_charge_at = billing_rule.anchor_at() → start_index = 1
         // index 1 → cycle 1: still in phase 0 (cycles < 2) → 500
         // index 2 → cycle 2: phase 1 (ongoing) → 1000
         // index 3 → cycle 3: phase 1 → 1000
@@ -3515,7 +3235,6 @@ mod tests {
             ]
         );
 
-        // FirstCharge occurrence should use amount_at_cycle(0) → 500
         let first_charge = occurrences
             .iter()
             .find(|o| o.occurrence_kind == OccurrenceKind::FirstCharge)
@@ -3551,9 +3270,11 @@ mod tests {
             OccurrenceKind::ServiceEnd,
         ];
         for kind in all_kinds {
-            // default_lead_time() calls NotificationLeadTime::new() which
-            // validates against MAX_NOTIFICATION_MINUTES — this must not panic.
-            let _ = kind.default_lead_time();
+            let lead_time = kind.default_lead_time();
+            assert_eq!(
+                NotificationLeadTime::new(lead_time.minutes()),
+                Ok(lead_time)
+            );
         }
     }
 

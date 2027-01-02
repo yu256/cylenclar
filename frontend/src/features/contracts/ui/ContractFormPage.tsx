@@ -17,7 +17,11 @@ import {
   type ContractState,
   type RecurrenceUnit,
 } from "../api/contracts-api";
-import { buildContractPayload, createContractFormState } from "../model/contract-form";
+import {
+  buildContractPayload,
+  createContractFormState,
+  validCycleCount,
+} from "../model/contract-form";
 import type {
   AutomationMode,
   BillingCadenceValue,
@@ -37,11 +41,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 import { Textarea } from "@/shared/ui/textarea";
 
 const timezoneOptions = listTimezones();
-
-function hasValidBillingCycleCount(value: string) {
-  const count = Number.parseInt(value, 10);
-  return Number.isInteger(count) && count > 0;
-}
 
 function ContractEditor({
   contractId,
@@ -196,108 +195,93 @@ function ContractEditor({
                   </Select>
                 </div>
                 <div className="space-y-3 md:col-span-2">
-                  <Label>料金フェーズ</Label>
-                  {formState.pricing_phases.map((phase, index) => {
-                    const cyclesInvalid =
-                      phase.duration_type === "limited" && !hasValidBillingCycleCount(phase.cycles);
-
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="w-28 space-y-1">
+                      <Label htmlFor="ongoing-amount">通常料金</Label>
+                      <Input
+                        id="ongoing-amount"
+                        inputMode="decimal"
+                        placeholder="金額未設定"
+                        value={formState.ongoing.amount}
+                        onChange={({ target: { value } }) =>
+                          setFormState((current) => ({
+                            ...current,
+                            ongoing: { ...current.ongoing, amount: value },
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="w-24 space-y-1">
+                      <Label className="text-xs">通貨</Label>
+                      <CurrencyCombobox
+                        value={formState.ongoing.currency}
+                        onValueChange={(currency) =>
+                          setFormState((current) => ({
+                            ...current,
+                            ongoing: { ...current.ongoing, currency },
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                  {formState.limited.length > 0 && (
+                    <p className="text-sm text-muted-foreground">
+                      上から順に指定の回数だけ適用し、その後は通常料金に切り替わります。
+                    </p>
+                  )}
+                  {formState.limited.map((phase, index) => {
+                    const update = (changes: Partial<typeof phase>) =>
+                      setFormState((current) => ({
+                        ...current,
+                        limited: current.limited.map((row, i) =>
+                          i === index ? { ...row, ...changes } : row,
+                        ),
+                      }));
                     return (
-                      <div key={index} className="flex items-end gap-2">
+                      <div key={index} className="flex flex-wrap items-end gap-2">
                         <div className="w-28 space-y-1">
-                          <Label className="text-xs">金額</Label>
+                          <Label htmlFor={`amount-${index}`}>期間限定料金{index + 1}</Label>
                           <Input
+                            id={`amount-${index}`}
                             inputMode="decimal"
                             value={phase.amount}
-                            onChange={(event) =>
-                              setFormState((current) => {
-                                const phases = [...current.pricing_phases];
-                                phases[index] = { ...phases[index], amount: event.target.value };
-                                return { ...current, pricing_phases: phases };
-                              })
-                            }
-                            placeholder="1200"
+                            onChange={(event) => update({ amount: event.target.value })}
                           />
                         </div>
                         <div className="w-24 space-y-1">
                           <Label className="text-xs">通貨</Label>
                           <CurrencyCombobox
                             value={phase.currency}
-                            onValueChange={(val) =>
-                              setFormState((current) => {
-                                const phases = [...current.pricing_phases];
-                                phases[index] = { ...phases[index], currency: val };
-                                return { ...current, pricing_phases: phases };
-                              })
-                            }
+                            onValueChange={(currency) => update({ currency })}
                           />
                         </div>
-                        <div className="w-28 space-y-1">
-                          <Label className="text-xs">期間</Label>
-                          <Select
-                            value={phase.duration_type}
-                            onValueChange={(val: "limited" | "ongoing") =>
-                              setFormState((current) => {
-                                const phases = [...current.pricing_phases];
-                                phases[index] = { ...phases[index], duration_type: val };
-                                return { ...current, pricing_phases: phases };
-                              })
-                            }
-                          >
-                            <SelectTrigger>
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="limited">限定</SelectItem>
-                              <SelectItem value="ongoing">以降ずっと</SelectItem>
-                            </SelectContent>
-                          </Select>
+                        <div className="w-20 space-y-1">
+                          <Label htmlFor={`cycles-${index}`}>回数</Label>
+                          <Input
+                            id={`cycles-${index}`}
+                            type="number"
+                            inputMode="numeric"
+                            min={1}
+                            step={1}
+                            value={phase.cycles}
+                            aria-invalid={!validCycleCount(phase.cycles)}
+                            onChange={(event) => update({ cycles: event.target.value })}
+                          />
                         </div>
-                        {phase.duration_type === "limited" && (
-                          <div className="w-24 space-y-1">
-                            <Label className="text-xs">回数</Label>
-                            <Input
-                              type="number"
-                              inputMode="numeric"
-                              min={1}
-                              step={1}
-                              value={phase.cycles}
-                              aria-invalid={cyclesInvalid}
-                              onChange={(event) =>
-                                setFormState((current) => {
-                                  const phases = [...current.pricing_phases];
-                                  phases[index] = { ...phases[index], cycles: event.target.value };
-                                  return { ...current, pricing_phases: phases };
-                                })
-                              }
-                            />
-                            <p
-                              className={
-                                cyclesInvalid
-                                  ? "text-[11px] text-destructive"
-                                  : "text-[11px] text-muted-foreground"
-                              }
-                            >
-                              1以上の整数
-                            </p>
-                          </div>
-                        )}
-                        {formState.pricing_phases.length > 1 && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            onClick={() =>
-                              setFormState((current) => ({
-                                ...current,
-                                pricing_phases: current.pricing_phases.filter(
-                                  (_, i) => i !== index,
-                                ),
-                              }))
-                            }
-                          >
-                            <X className="size-4" />
-                          </Button>
-                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`期間限定料金${index + 1}を削除`}
+                          onClick={() =>
+                            setFormState((current) => ({
+                              ...current,
+                              limited: current.limited.filter((_, i) => i !== index),
+                            }))
+                          }
+                        >
+                          <X className="size-4" />
+                        </Button>
                       </div>
                     );
                   })}
@@ -308,14 +292,14 @@ function ContractEditor({
                     onClick={() =>
                       setFormState((current) => ({
                         ...current,
-                        pricing_phases: [
-                          ...current.pricing_phases,
-                          { amount: "", currency: "JPY", duration_type: "ongoing", cycles: "" },
+                        limited: [
+                          ...current.limited,
+                          { amount: "", currency: current.ongoing.currency, cycles: "1" },
                         ],
                       }))
                     }
                   >
-                    フェーズを追加
+                    期間限定料金を追加
                   </Button>
                 </div>
                 <div className="space-y-2 md:col-span-2">
@@ -807,8 +791,8 @@ function ContractEditor({
               </div>
               <div className="text-sm text-muted-foreground">
                 {formatAmount(
-                  formState.pricing_phases[0]?.amount || null,
-                  formState.pricing_phases[0]?.currency || null,
+                  (formState.limited[0] ?? formState.ongoing).amount || null,
+                  (formState.limited[0] ?? formState.ongoing).currency || null,
                 ) ?? "金額未設定"}
               </div>
             </div>

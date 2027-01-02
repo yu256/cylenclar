@@ -135,9 +135,6 @@ pub enum DomainError {
     },
     MissingRenewalRuleForRenewal,
     MissingFreeTrialEndAtForTrialEnd,
-    EmptyPricingSchedule,
-    LastPhaseMustBeOngoing,
-    OngoingPhaseMustBeLast,
 }
 
 impl fmt::Display for DomainError {
@@ -175,13 +172,6 @@ impl fmt::Display for DomainError {
             }
             Self::MissingFreeTrialEndAtForTrialEnd => {
                 f.write_str("trial_end anchor requires free_trial_end_at")
-            }
-            Self::EmptyPricingSchedule => {
-                f.write_str("pricing schedule must have at least one phase")
-            }
-            Self::LastPhaseMustBeOngoing => f.write_str("the last pricing phase must be ongoing"),
-            Self::OngoingPhaseMustBeLast => {
-                f.write_str("only the last pricing phase may be ongoing")
             }
         }
     }

@@ -17,3 +17,6 @@ worker = { version = "0.9.0", features = ["d1"] }
 
 [workspace.lints.clippy]
 uninlined_format_args = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+disallowed_types = "deny"

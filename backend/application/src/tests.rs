@@ -35,6 +35,10 @@ impl Clock for FixedClock {
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "Single-threaded test doubles record writes through shared port references"
+)]
 struct MemoryRepository {
     events: RefCell<HashMap<EventId, OrdinaryEvent>>,
     contracts: RefCell<HashMap<ContractId, cylenclar_domain::ContractRecord>>,
@@ -622,6 +626,10 @@ impl PushSender for SuccessfulSender {
     }
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "Single-threaded test doubles record writes through shared port references"
+)]
 struct CapturingSender {
     messages: RefCell<Vec<crate::NotificationMessage>>,
 }
@@ -629,7 +637,7 @@ struct CapturingSender {
 impl CapturingSender {
     fn new() -> Self {
         Self {
-            messages: RefCell::new(Vec::new()),
+            messages: Default::default(),
         }
     }
 
@@ -668,11 +676,14 @@ fn contract_input() -> ContractInput {
         title: "Streaming".to_owned(),
         notes: None,
         state: ContractState::Trial,
-        pricing_schedule: Some(vec![crate::dto::PricingPhaseInput {
-            amount: "9.99".to_owned(),
-            currency: "USD".to_owned(),
-            duration: crate::dto::PhaseDurationInput::Ongoing,
-        }]),
+        pricing_schedule: Some(cylenclar_domain::PricingSchedule {
+            limited: vec![],
+            ongoing: cylenclar_domain::Money {
+                amount: cylenclar_domain::Amount::parse(cylenclar_domain::Trimmed("9.99".into()))
+                    .unwrap(),
+                currency: cylenclar_domain::CurrencyCode::Usd,
+            },
+        }),
         terms: ContractTermsInput {
             timezone_id: TimezoneId::parse("Asia/Tokyo").unwrap(),
             service_start_at: LocalDate::parse("2026-03-01").unwrap(),
@@ -706,11 +717,14 @@ fn auto_contract_input(
         title: "Streaming".to_owned(),
         notes: None,
         state: ContractState::Active,
-        pricing_schedule: Some(vec![crate::dto::PricingPhaseInput {
-            amount: "9.99".to_owned(),
-            currency: "USD".to_owned(),
-            duration: crate::dto::PhaseDurationInput::Ongoing,
-        }]),
+        pricing_schedule: Some(cylenclar_domain::PricingSchedule {
+            limited: vec![],
+            ongoing: cylenclar_domain::Money {
+                amount: cylenclar_domain::Amount::parse(cylenclar_domain::Trimmed("9.99".into()))
+                    .unwrap(),
+                currency: cylenclar_domain::CurrencyCode::Usd,
+            },
+        }),
         terms: ContractTermsInput {
             timezone_id: TimezoneId::parse("Asia/Tokyo").unwrap(),
             service_start_at: LocalDate::parse("2026-01-10").unwrap(),
@@ -2838,7 +2852,10 @@ async fn dispatch_sends_notification_with_event_action_data() {
     );
     assert_eq!(action_data.source_id, event.id.to_string());
     assert_eq!(action_data.contract_id, None);
-    assert_eq!(action_data.completed_state, "completed");
+    assert_eq!(
+        simd_json::to_string(&action_data.completed_state).unwrap(),
+        r#""completed""#
+    );
 }
 
 #[tokio::test]
@@ -2902,7 +2919,10 @@ async fn dispatch_sends_notification_with_occurrence_action_data() {
     );
     assert_eq!(action_data.source_id, billing_occurrence.id.to_string());
     assert_eq!(action_data.contract_id, Some(contract_id.to_string()));
-    assert_eq!(action_data.completed_state, "paid");
+    assert_eq!(
+        simd_json::to_string(&action_data.completed_state).unwrap(),
+        r#""paid""#
+    );
 }
 
 #[tokio::test]
@@ -3149,4 +3169,154 @@ async fn title_only_update_keeps_paid_billing_visible_in_overview() {
         .filter(|o| !o.action_state.is_pending())
         .count();
     assert_eq!(paid_count, 2);
+}
+
+#[test]
+fn contract_prices_distinguish_free_from_unset_and_reject_invalid_terms() {
+    let body = |field: &str| {
+        let json = format!(
+            r#"{{
+            "title":"Plan","state":"active",{field}
+            "terms":{{"timezone_id":"UTC","service_start_at":"2026-01-01"}}
+        }}"#
+        );
+        simd_json::from_slice::<ContractInput>(&mut json.into_bytes())
+    };
+    assert_eq!(
+        body(r#""pricing_schedule":null,"#)
+            .unwrap()
+            .pricing_schedule,
+        None
+    );
+    let input =
+        body(r#""pricing_schedule":{"limited":[],"ongoing":{"amount":"0","currency":"JPY"}},"#)
+            .unwrap();
+    assert_eq!(
+        input.pricing_schedule.unwrap().ongoing.amount.to_string(),
+        "0"
+    );
+    for invalid in [
+        r#""pricing_schedule":{"limited":[]},"#,
+        r#""pricing_schedule":{"limited":[],"ongoing":{"amount":"x","currency":"JPY"}},"#,
+        r#""pricing_schedule":{"limited":[],"ongoing":{"amount":"1","currency":"XXX"}},"#,
+        r#""pricing_schedule":{"limited":[{"price":{"amount":"1","currency":"JPY"},"cycles":0}],"ongoing":{"amount":"10","currency":"JPY"}},"#,
+    ] {
+        assert!(body(invalid).is_err(), "{invalid}");
+    }
+}
+
+fn sample_event(owner_id: UserId, title: &str, local_at: &str, now: UtcDateTime) -> OrdinaryEvent {
+    OrdinaryEvent::new(
+        owner_id,
+        title,
+        None,
+        EventKind::Deadline,
+        LocalDateTime::parse(local_at).unwrap(),
+        TimezoneId::parse("Asia/Tokyo").unwrap(),
+        Some(24 * 60),
+        now,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn claim_scheduled_jobs_auto_completes_expired_events_before_claiming_notifications() {
+    let repository = MemoryRepository::default();
+    let creation_clock = fixed_clock("2026-03-05T00:00:00Z");
+    let run_clock = fixed_clock("2026-03-10T00:00:00Z");
+    let owner_id = UserId::new();
+    let event = sample_event(
+        owner_id,
+        "Expired",
+        "2026-03-08T09:00:00",
+        creation_clock.now(),
+    );
+    let target = event
+        .notification_target(
+            &NotificationPreferences::default_for(owner_id),
+            creation_clock.now(),
+        )
+        .unwrap()
+        .unwrap();
+    EventWriter::save_event(&repository, &event).await.unwrap();
+    NotificationTargetWriter::replace_notification_targets(
+        &repository,
+        owner_id,
+        NotificationSourceId::OrdinaryEvent(event.id),
+        vec![target],
+    )
+    .await
+    .unwrap();
+
+    let due_targets =
+        NotificationTargetReader::list_due_notification_targets(&repository, run_clock.now(), 100)
+            .await
+            .unwrap();
+    assert_eq!(due_targets.len(), 1);
+
+    let (report, jobs) = notifications::claim_scheduled_jobs(&repository, &run_clock)
+        .await
+        .unwrap();
+
+    assert_eq!(report.completed_events, 1);
+    assert!(jobs.is_empty());
+    assert_eq!(
+        EventReader::get_event(&repository, owner_id, event.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .action_state,
+        EventActionState::Completed
+    );
+}
+
+#[tokio::test]
+async fn claim_scheduled_jobs_keeps_due_notifications_for_future_events() {
+    let repository = MemoryRepository::default();
+    let creation_clock = fixed_clock("2026-03-05T00:00:00Z");
+    let run_clock = fixed_clock("2026-03-10T00:00:00Z");
+    let owner_id = UserId::new();
+    let event = sample_event(
+        owner_id,
+        "Upcoming",
+        "2026-03-11T09:00:00",
+        creation_clock.now(),
+    );
+    let target = event
+        .notification_target(
+            &NotificationPreferences::default_for(owner_id),
+            creation_clock.now(),
+        )
+        .unwrap()
+        .unwrap();
+    EventWriter::save_event(&repository, &event).await.unwrap();
+    NotificationTargetWriter::replace_notification_targets(
+        &repository,
+        owner_id,
+        NotificationSourceId::OrdinaryEvent(event.id),
+        vec![target],
+    )
+    .await
+    .unwrap();
+
+    let due_targets =
+        NotificationTargetReader::list_due_notification_targets(&repository, run_clock.now(), 100)
+            .await
+            .unwrap();
+    assert_eq!(due_targets.len(), 1);
+
+    let (report, jobs) = notifications::claim_scheduled_jobs(&repository, &run_clock)
+        .await
+        .unwrap();
+
+    assert_eq!(report.completed_events, 0);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        EventReader::get_event(&repository, owner_id, event.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .action_state,
+        EventActionState::Pending
+    );
 }

@@ -110,6 +110,9 @@ export function ContractListPage() {
       ) : (
         <div className="grid gap-4 xl:grid-cols-2">
           {filteredContracts.map((item) => {
+            const pricing = item.contract.pricing_schedule;
+            const price = pricing?.limited[0]?.price ?? pricing?.ongoing;
+            const priceLabel = price && formatAmount(price.amount, price.currency);
             const nextOccurrences = buildOccurrenceDisplayGroups(item.occurrences, {
               getId: (occurrence) => occurrence.id,
               getContractId: (occurrence) => occurrence.contract_id,
@@ -128,17 +131,7 @@ export function ContractListPage() {
                           <Badge variant={stateBadgeVariant(item.contract.state)}>
                             {formatContractStateLabel(item.contract.state)}
                           </Badge>
-                          {formatAmount(
-                            item.contract.pricing_schedule?.[0]?.amount ?? null,
-                            item.contract.pricing_schedule?.[0]?.currency ?? null,
-                          ) ? (
-                            <Badge variant="outline">
-                              {formatAmount(
-                                item.contract.pricing_schedule?.[0]?.amount ?? null,
-                                item.contract.pricing_schedule?.[0]?.currency ?? null,
-                              )}
-                            </Badge>
-                          ) : null}
+                          {priceLabel && <Badge variant="outline">{priceLabel}</Badge>}
                         </div>
                       </div>
                       <Badge variant="outline">{formatTimezoneLabel(item.terms.timezone_id)}</Badge>

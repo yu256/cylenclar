@@ -55,8 +55,11 @@ export type ContractOccurrence = {
   terms_version?: number;
 };
 
-export type PhaseDuration = { type: "limited"; cycles: number } | { type: "ongoing" };
-export type PricingPhase = { amount: string; currency: string; duration: PhaseDuration };
+export type Money = { amount: string; currency: string };
+export type PricingSchedule = {
+  limited: { price: Money; cycles: number }[];
+  ongoing: Money;
+};
 
 export type ContractOverview = {
   contract: {
@@ -64,7 +67,7 @@ export type ContractOverview = {
     title: string;
     notes: string | null;
     state: ContractState;
-    pricing_schedule: PricingPhase[] | null;
+    pricing_schedule: PricingSchedule | null;
   };
   terms: {
     timezone_id: string;
@@ -93,7 +96,7 @@ export type ContractPayload = {
   title: string;
   notes?: string;
   state: ContractState;
-  pricing_schedule?: PricingPhase[];
+  pricing_schedule: PricingSchedule | null;
   terms: {
     timezone_id: string;
     service_start_at: string;

@@ -12,8 +12,8 @@ pub use contract::{
     CancellationDeadlineOffset, Contract, ContractAutoSchedule, ContractBillingAnchorKind,
     ContractBillingCadence, ContractOccurrence, ContractRecord, ContractRecordUpdateResult,
     ContractScheduleConfig, ContractState, ContractTerms, ContractTermsInput, CurrencyCode,
-    DerivedContractSchedule, NaturalKey, OccurrenceActionState, OccurrenceKind, PhaseDuration,
-    PricingPhase, PricingSchedule, ProjectionState, TrialEndOffset,
+    DerivedContractSchedule, LimitedPrice, Money, NaturalKey, OccurrenceActionState,
+    OccurrenceKind, PricingSchedule, ProjectionState, TrialEndOffset,
 };
 pub use error::{ActionState, DomainError, EntityKind, IdentifierKind, RangeField};
 pub use event::{EventActionState, EventKind, OrdinaryEvent};
