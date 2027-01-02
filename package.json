@@ -8,9 +8,9 @@
   },
   "scripts": {
     "dev": "pnpm --parallel --filter ./frontend --filter ./backend/worker run dev",
-    "fmt": "pnpm --dir frontend fmt && cd backend && cargo +nightly fmt --all",
-    "fmt:check": "pnpm --dir frontend fmt:check && cd backend && cargo +nightly fmt --all --check",
-    "check": "pnpm --dir frontend check && cd backend && cargo +nightly clippy --workspace --all-targets --locked -- -D warnings",
+    "fmt": "pnpm --dir frontend fmt && cd backend && cargo fmt --all",
+    "fmt:check": "pnpm --dir frontend fmt:check && cd backend && cargo fmt --all --check",
+    "check": "pnpm --dir frontend check && cd backend && cargo clippy --workspace --all-targets --locked -- -D warnings",
     "test": "pnpm --dir frontend test && cd backend && cargo test --workspace --locked",
     "verify": "pnpm fmt:check && pnpm check && pnpm test",
     "build": "pnpm --dir frontend build && pnpm --dir backend/worker build",

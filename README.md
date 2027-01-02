@@ -14,7 +14,7 @@ Cylenclar は、サブスクリプションの請求日や解約期限を、普�
 
 ### 前提条件
 
-Node.js 26、pnpm 12、[rustup](https://rustup.rs/) を用意します。ビルドとテストには `backend/rust-toolchain.toml` で指定した stable を使います。Clippy と rustfmt は nightly で実行します。以下のコマンドはリポジトリのルートで Bash から実行します。
+Node.js 26、pnpm 12、[rustup](https://rustup.rs/) を用意します。Rust のバージョンと開発ツールは [rust-toolchain.toml](rust-toolchain.toml) で指定しています。以下のコマンドはリポジトリのルートで Bash から実行します。
 
 テストと静的検査だけを実行する場合は、[検証手順](#テストと静的検査)に進んでください。
 
@@ -42,7 +42,7 @@ Worker が起動したら http://localhost:5173 を開きます。Rust の変更
 CI と同じ検証には、フロントエンドの依存関係と Rust の開発環境があれば十分です。次の手順では `worker-build` のコンパイルを省けます。D1 の設定も不要です。
 
 ```bash
-rustup toolchain install nightly --profile minimal --component rustfmt,clippy
+rustup toolchain install --no-self-update
 pnpm --filter ./frontend install --frozen-lockfile --ignore-scripts
 pnpm verify
 ```
