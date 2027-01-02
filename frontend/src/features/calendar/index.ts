@@ -3,6 +3,7 @@ export {
   type CalendarItem,
   type CalendarPageData,
   type CalendarVisualKind,
+  type CalendarWindow,
 } from "./api/calendar-api";
 
 export async function loadCalendarPage() {

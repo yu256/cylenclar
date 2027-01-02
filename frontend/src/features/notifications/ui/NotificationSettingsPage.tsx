@@ -181,7 +181,7 @@ function NotificationEditor({ initialData }: { initialData: NotificationPageData
                   <div className="space-y-1">
                     <div className="text-sm font-semibold">予定の通知</div>
                     <div className="text-xs leading-5 text-muted-foreground">
-                      予定の24時間前に通知します。
+                      予定ごとに設定した時刻にお知らせします。
                     </div>
                   </div>
                   <Switch
@@ -201,7 +201,7 @@ function NotificationEditor({ initialData }: { initialData: NotificationPageData
                   <div className="space-y-1">
                     <div className="text-sm font-semibold">契約の通知</div>
                     <div className="text-xs leading-5 text-muted-foreground">
-                      契約イベントの通知は種類ごとに自動設定されます。
+                      初回請求は6時間前、定期・単発請求と精算は2日前、解約期限は3日前にお知らせします。定期請求だけを止めるには契約詳細で変更してください。再開前に通知時刻を迎えた定期請求は届きません。
                     </div>
                   </div>
                   <Switch

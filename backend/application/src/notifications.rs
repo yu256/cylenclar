@@ -1,13 +1,11 @@
 use crate::{
-    support::{
-        build_notification_message, load_notification_preferences,
-        refresh_event_notification_targets,
-    },
-    ApplicationError, Clock, ContractOccurrenceReader, ContractOccurrenceWriter,
-    ContractRecordReader, DispatchReport, EventReader, NotificationDispatchWriter, NotificationJob,
-    NotificationPreferencesInput, NotificationPreferencesReader, NotificationPreferencesWriter,
-    NotificationSettingsView, NotificationTargetReader, NotificationTargetWriter, PushSender,
-    PushSubscriptionInput, PushSubscriptionReader, PushSubscriptionWriter,
+    auto_complete,
+    support::{build_notification_message, load_notification_preferences},
+    ApplicationError, AutoCompleteReader, Clock, ContractRecordReader, DispatchReport, EventReader,
+    EventWriter, NotificationDispatchWriter, NotificationJob, NotificationPreferencesInput,
+    NotificationPreferencesReader, NotificationPreferencesWriter, NotificationSettingsView,
+    NotificationTargetReader, NotificationTargetWriter, PushSender, PushSubscriptionInput,
+    PushSubscriptionReader, PushSubscriptionWriter,
 };
 use chrono::Duration;
 use cylenclar_domain::{
@@ -42,42 +40,23 @@ pub async fn update_preferences<R, C>(
     input: NotificationPreferencesInput,
 ) -> Result<cylenclar_domain::NotificationPreferences, ApplicationError>
 where
-    R: NotificationPreferencesReader
-        + NotificationPreferencesWriter
-        + EventReader
-        + ContractRecordReader
-        + ContractOccurrenceReader
-        + ContractOccurrenceWriter
-        + NotificationTargetWriter,
+    R: NotificationPreferencesReader + NotificationPreferencesWriter + EventReader,
     C: Clock,
 {
     let now = clock.now();
     let mut preferences = load_notification_preferences(repository, clock, owner_id).await?;
     preferences.update(input.ordinary_event_enabled, input.contract_enabled, now);
+    let mut reminders = Vec::new();
+    if preferences.ordinary_event_enabled {
+        for event in repository.events_missing_reminders(owner_id).await? {
+            if let Some(target) = event.notification_target(&preferences, now)? {
+                reminders.push(target);
+            }
+        }
+    }
     repository
-        .save_notification_preferences(&preferences)
+        .save_notification_preferences(&preferences, &reminders)
         .await?;
-
-    let (all_events, all_records) = futures::join!(
-        repository.list_all_events(owner_id),
-        repository.list_contract_records(owner_id),
-    );
-
-    for event in all_events? {
-        refresh_event_notification_targets(repository, &preferences, now, &event).await?;
-    }
-
-    for record in all_records? {
-        crate::support::reproject_contract_occurrences(
-            repository,
-            &preferences,
-            now,
-            &record.contract,
-            &record.terms,
-        )
-        .await?;
-    }
-
     Ok(preferences)
 }
 
@@ -133,35 +112,6 @@ where
     }
 }
 
-pub async fn claim_due<R, C>(
-    repository: &R,
-    clock: &C,
-    limit: usize,
-) -> Result<Vec<NotificationJob>, ApplicationError>
-where
-    R: NotificationTargetReader + NotificationTargetWriter,
-    C: Clock,
-{
-    let now = clock.now();
-    let claim_until = UtcDateTime::new(now.as_utc() + Duration::minutes(5));
-    let mut jobs = Vec::new();
-
-    let mut claimed_targets = Vec::new();
-    for mut target in repository.list_due_notification_targets(now, limit).await? {
-        let claim_token = ClaimToken::new(target.id, now);
-        target.claim(claim_token, claim_until, now)?;
-        jobs.push(NotificationJob {
-            target_id: target.id,
-        });
-        claimed_targets.push(target);
-    }
-    repository
-        .save_notification_targets(&claimed_targets)
-        .await?;
-
-    Ok(jobs)
-}
-
 pub async fn dispatch<R, C, S>(
     repository: &R,
     clock: &C,
@@ -169,21 +119,32 @@ pub async fn dispatch<R, C, S>(
     sender: &S,
 ) -> Result<DispatchReport, ApplicationError>
 where
-    R: NotificationTargetReader
-        + NotificationTargetWriter
+    R: NotificationTargetWriter
         + PushSubscriptionReader
         + NotificationDispatchWriter
         + EventReader
-        + ContractOccurrenceReader
-        + ContractRecordReader,
+        + ContractRecordReader
+        + crate::notices::NoticeStore,
     C: Clock,
     S: PushSender,
 {
+    if let Some(report) = crate::notices::dispatch(repository, clock, target_id, sender).await? {
+        return Ok(report);
+    }
+    // Queue messages can be delivered more than once. Only the consumer acquires a lease.
     let now = clock.now();
-    let mut target = repository
-        .get_notification_target(target_id)
+    let token = ClaimToken::new(target_id, now);
+    let until = UtcDateTime::new(now.as_utc() + Duration::minutes(5));
+    let Some(mut target) = repository
+        .claim_event_target(target_id, &token, now, until)
         .await?
-        .ok_or_else(|| ApplicationError::not_found("notification_target"))?;
+    else {
+        return Ok(DispatchReport {
+            target_id,
+            sent: 0,
+            failed: 0,
+        });
+    };
     let (message, subscriptions) = futures::join!(
         build_notification_message(repository, &target),
         repository.list_push_subscriptions(target.owner_id),
@@ -193,7 +154,7 @@ where
 
     if subscriptions.is_empty() {
         target.mark_failed("no active push subscriptions", now)?;
-        repository.save_notification_target(&target).await?;
+        repository.finish_event_target(&target, &token).await?;
         return Ok(DispatchReport {
             target_id,
             sent: 0,
@@ -216,6 +177,13 @@ where
         );
         repository.save_notification_dispatch(&dispatch).await?;
 
+        if clock.now() >= until {
+            return Ok(DispatchReport {
+                target_id,
+                sent,
+                failed,
+            });
+        }
         match sender.send(&subscription, &message).await {
             Ok(status_code) => {
                 dispatch.mark_sent(status_code, now);
@@ -231,6 +199,7 @@ where
         repository.save_notification_dispatch(&dispatch).await?;
     }
 
+    let now = clock.now();
     if sent > 0 {
         target.mark_sent(now)?;
     } else {
@@ -239,11 +208,28 @@ where
             now,
         )?;
     }
-    repository.save_notification_target(&target).await?;
+    repository.finish_event_target(&target, &token).await?;
 
     Ok(DispatchReport {
         target_id,
         sent,
         failed,
     })
+}
+
+pub async fn collect_event_jobs<R, C>(
+    repository: &R,
+    clock: &C,
+) -> std::result::Result<(auto_complete::AutoCompleteReport, Vec<NotificationJob>), ApplicationError>
+where
+    R: AutoCompleteReader
+        + EventReader
+        + EventWriter
+        + NotificationTargetReader
+        + NotificationTargetWriter,
+    C: Clock,
+{
+    let auto_complete_report = auto_complete::run(repository, clock).await?;
+    let jobs = repository.list_due_event_jobs(clock.now(), 100).await?;
+    Ok((auto_complete_report, jobs))
 }

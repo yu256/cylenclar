@@ -24,6 +24,10 @@ impl std::error::Error for RepositoryError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApplicationError {
+    Conflict,
+    Corrupt,
+    OutcomeUnknown,
+    Validation { path: String, code: &'static str },
     Domain(DomainError),
     InvalidInput { message: &'static str },
     Repository(String),
@@ -55,6 +59,10 @@ impl From<RepositoryError> for ApplicationError {
 impl fmt::Display for ApplicationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Conflict => f.write_str("conflict"),
+            Self::Corrupt => f.write_str("invalid stored contract"),
+            Self::OutcomeUnknown => f.write_str("outcome_unknown"),
+            Self::Validation { path, code } => write!(f, "{path}: {code}"),
             Self::Domain(error) => error.fmt(f),
             Self::InvalidInput { message } => f.write_str(message),
             Self::Repository(message) => f.write_str(message),

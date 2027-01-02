@@ -8,11 +8,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+serde_json = "1"
 async-trait.workspace = true
 cylenclar-application = { path = "../application" }
 cylenclar-domain = { path = "../domain" }
 serde.workspace = true
-simd-json.workspace = true
 worker.workspace = true
 
 [lints]

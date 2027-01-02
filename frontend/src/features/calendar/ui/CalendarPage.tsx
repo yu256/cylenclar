@@ -6,15 +6,14 @@ import type { CalendarPageData, CalendarVisualKind } from "../api/calendar-api";
 import { buildCalendarDayCellModel } from "../model/calendar-day-cell";
 import {
   buildOccurrenceDisplayGroups,
-  formatOccurrenceDisplayGroupActionState,
   formatOccurrenceDisplayGroupLabel,
+  formatOccurrenceTime,
   resolveOccurrenceDisplayGroupLink,
 } from "@/features/contracts";
 import {
   addMonths,
   buildMonthGrid,
   formatDayLabel,
-  formatDualTimezoneLabel,
   formatMonthLabel,
   parseMonthKey,
   startOfCurrentMonth,
@@ -43,7 +42,7 @@ type CalendarDisplayItem = {
   visual_kind: CalendarDisplayVisualKind;
   action_label: string;
   timezone_id: string;
-  utc_at: string;
+  time: CalendarPageData["items"][number]["time"];
   deep_link: string;
   display_title: string;
 };
@@ -106,29 +105,28 @@ function buildCalendarDisplayItems(items: CalendarPageData["items"]) {
     getId: (item) => item.calendar_item_id,
     getContractId: (item) => item.contract_id,
     getOccurrenceKind: (item) => item.occurrence_kind,
-    getOccursAtKey: (item) => item.utc_at,
+    getOccursAtKey: (item) => (item.time.kind === "date" ? item.time.date : item.time.utc_at),
   }).map((group) => {
     const item = group.items[0];
-    const occurrenceLabel = item.occurrence_kind
-      ? formatOccurrenceDisplayGroupLabel(group, (current) => current.occurrence_kind)
-      : null;
-
+    const occurrenceLabel = formatOccurrenceDisplayGroupLabel(group);
     return {
       calendar_item_id: group.id,
       source_type: item.source_type,
       subtitle: item.subtitle,
       visual_kind: group.kind === "billing_renewal" ? "billing_renewal" : item.visual_kind,
-      action_label: formatOccurrenceDisplayGroupActionState(
-        group,
-        (current) => current.action_state,
-      ),
+      action_label:
+        item.action_state === "completed"
+          ? "対応済み"
+          : item.action_state === "pending"
+            ? "未対応"
+            : "",
       timezone_id: item.timezone_id,
-      utc_at: item.utc_at,
+      time: item.time,
       deep_link: resolveOccurrenceDisplayGroupLink(group, {
         getContractId: (current) => current.contract_id,
         getDeepLink: (current) => current.deep_link,
       }),
-      display_title: occurrenceLabel ? `${item.title}: ${occurrenceLabel}` : item.title,
+      display_title: occurrenceLabel ? item.title + "　" + occurrenceLabel : item.title,
     } satisfies CalendarDisplayItem;
   });
 }
@@ -188,7 +186,7 @@ function DayDetailContent({
       {selectedItems.length === 0 ? (
         <Card className="app-panel-quiet border-dashed shadow-none">
           <CardContent className="px-5 py-5 text-sm text-muted-foreground">
-            この日に登録されている予定はありません。
+            この日に表示できる予定はありません。
           </CardContent>
         </Card>
       ) : (
@@ -200,12 +198,12 @@ function DayDetailContent({
                   <Badge className={visualMeta[item.visual_kind].badgeClassName}>
                     {visualMeta[item.visual_kind].label}
                   </Badge>
-                  <Badge variant="outline">{item.action_label}</Badge>
+                  {item.action_label && <Badge variant="outline">{item.action_label}</Badge>}
                 </div>
                 <div className="space-y-1">
                   <div className="text-sm font-semibold">{item.display_title}</div>
                   <div className="text-xs text-muted-foreground">
-                    {formatDualTimezoneLabel(item.utc_at, item.timezone_id, viewerTz)}
+                    {formatOccurrenceTime(item, viewerTz)}
                   </div>
                 </div>
                 {item.subtitle ? (
@@ -221,7 +219,7 @@ function DayDetailContent({
 }
 
 export function CalendarPage() {
-  const { items, monthKey, selectedDayKey } = useLoaderData<CalendarPageData>();
+  const { issues, items, monthKey, selectedDayKey } = useLoaderData<CalendarPageData>();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -237,7 +235,10 @@ export function CalendarPage() {
 
   const itemsByDate = new Map<string, CalendarDisplayItem[]>();
   for (const item of displayItems) {
-    const dateKey = utcToDateKeyInTimezone(item.utc_at, viewerTz);
+    const dateKey =
+      item.time.kind === "date"
+        ? item.time.date
+        : utcToDateKeyInTimezone(item.time.utc_at, viewerTz);
     itemsByDate.set(dateKey, [...(itemsByDate.get(dateKey) ?? []), item]);
   }
 
@@ -252,6 +253,9 @@ export function CalendarPage() {
 
   return (
     <div className="@container/calendar-page">
+      {issues.length > 0 && (
+        <p role="alert">契約を{issues.length}件読み込めません。表示は読み込めた分です。</p>
+      )}
       <div className="grid gap-6 @6xl/calendar-page:grid-cols-[minmax(0,1fr)_23rem]">
         <div className="min-w-0 space-y-6">
           <Card className="app-panel overflow-hidden">
@@ -475,7 +479,7 @@ export function CalendarPage() {
         >
           <SheetContent side="bottom" className="max-h-[85dvh] rounded-t-[28px]">
             <SheetHeader className="pb-0">
-              <SheetTitle className="text-2xl">{formatDayLabel(new Date(activeDayKey))}</SheetTitle>
+              <SheetTitle className="text-2xl">{formatDayLabel(activeDayKey)}</SheetTitle>
               {(() => {
                 const h = getHoliday(activeDayKey, viewerTz);
                 return h ? <p className="text-sm font-medium text-red-500">{h}</p> : null;
@@ -494,7 +498,7 @@ export function CalendarPage() {
         <div className="hidden space-y-6 @6xl/calendar-page:sticky @6xl/calendar-page:top-6 @6xl/calendar-page:block @6xl/calendar-page:h-fit">
           <Card className="app-panel">
             <CardHeader className="px-6 py-5">
-              <CardTitle className="text-2xl">{formatDayLabel(new Date(activeDayKey))}</CardTitle>
+              <CardTitle className="text-2xl">{formatDayLabel(activeDayKey)}</CardTitle>
               {(() => {
                 const h = getHoliday(activeDayKey, viewerTz);
                 return h ? <p className="mt-1 text-sm font-medium text-red-500">{h}</p> : null;

@@ -30,15 +30,3 @@ pub(crate) fn event_kind_label(event_kind: EventKind) -> &'static str {
         EventKind::General => "Event",
     }
 }
-
-pub(crate) fn occurrence_kind_label(occurrence_kind: OccurrenceKind) -> &'static str {
-    match occurrence_kind {
-        OccurrenceKind::FreeTrialEnd => "Free trial end",
-        OccurrenceKind::FirstCharge => "First charge",
-        OccurrenceKind::Billing => "Billing",
-        OccurrenceKind::Renewal => "Renewal",
-        OccurrenceKind::CancellationDeadline => "Cancellation deadline",
-        OccurrenceKind::CancellationScheduled => "Cancellation scheduled",
-        OccurrenceKind::ServiceEnd => "Service end",
-    }
-}

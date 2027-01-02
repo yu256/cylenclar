@@ -18,7 +18,8 @@ function createCalendarItem(
     visual_kind: visualKind,
     action_state: "pending",
     timezone_id: "Asia/Tokyo",
-    utc_at: "2026-03-10T09:00:00Z",
+    is_overdue: false,
+    time: { kind: "instant", utc_at: "2026-03-10T09:00:00Z", zone: "Asia/Tokyo" },
     deep_link: `/events/${calendarItemId}`,
   };
 }

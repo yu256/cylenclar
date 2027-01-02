@@ -1,7 +1,7 @@
 use crate::{
-    error::ActionState, ContractOccurrence, ContractOccurrenceId, DomainError, EventId,
-    NotificationDispatchId, NotificationTargetId, OrdinaryEvent, PushSubscriptionId, RangeField,
-    TimezoneId, UserId, UtcDateTime,
+    error::ActionState, ContractOccurrenceId, DomainError, EventId, NotificationDispatchId,
+    NotificationTargetId, OrdinaryEvent, PushSubscriptionId, RangeField, TimezoneId, UserId,
+    UtcDateTime,
 };
 use chrono::{Datelike, Duration, Timelike};
 use serde::{Deserialize, Serialize};
@@ -10,8 +10,14 @@ use std::{fmt, str::FromStr};
 const MAX_NOTIFICATION_MINUTES: u32 = 43200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(try_from = "u32")]
 pub struct NotificationLeadTime(u32);
+impl TryFrom<u32> for NotificationLeadTime {
+    type Error = DomainError;
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
 
 impl NotificationLeadTime {
     pub fn new(minutes: u32) -> Result<Self, DomainError> {
@@ -166,6 +172,7 @@ impl DedupeKey {
         };
         Self(raw.to_lowercase())
     }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -306,39 +313,17 @@ impl NotificationTarget {
         })
     }
 
-    pub fn for_occurrence(
-        occurrence: &ContractOccurrence,
-        scheduled_local_at: crate::LocalDateTime,
-        now: UtcDateTime,
-    ) -> Result<Self, DomainError> {
-        let source = NotificationSourceId::ContractOccurrence(occurrence.id);
-        let notification_kind = NotificationKind::ContractReminder;
-        Ok(Self {
-            id: NotificationTargetId::new(),
-            owner_id: occurrence.owner_id,
-            source,
-            notification_kind,
-            scheduled_local_at,
-            timezone_id: occurrence.timezone_id,
-            scheduled_utc_at: scheduled_local_at.to_utc(&occurrence.timezone_id)?,
-            status: NotificationStatus::Pending,
-            claim_token: None,
-            claim_until_utc_at: None,
-            attempt_count: 0,
-            dedupe_key: DedupeKey::for_notification(source, notification_kind),
-            last_error: None,
-            created_at: now,
-            updated_at: now,
-        })
-    }
-
     pub fn claim(
         &mut self,
         claim_token: ClaimToken,
         claim_until_utc_at: UtcDateTime,
         now: UtcDateTime,
     ) -> Result<(), DomainError> {
-        self.assert_transition(NotificationStatus::Claimed)?;
+        if self.status != NotificationStatus::Claimed
+            || !self.claim_until_utc_at.is_some_and(|end| end <= now)
+        {
+            self.assert_transition(NotificationStatus::Claimed)?;
+        }
         self.status = NotificationStatus::Claimed;
         self.claim_token = Some(claim_token);
         self.claim_until_utc_at = Some(claim_until_utc_at);
@@ -506,6 +491,11 @@ mod tests {
     const NOTIFY_1_DAY: Option<u32> = Some(1440);
 
     #[test]
+    fn stored_lead_time_cannot_exceed_thirty_days() {
+        assert!(simd_json::from_slice::<NotificationLeadTime>(&mut b"43201".to_vec()).is_err());
+    }
+
+    #[test]
     fn notification_lead_time_accepts_30_day_maximum() {
         assert!(NotificationLeadTime::new(30 * 24 * 60).is_ok());
     }
@@ -631,6 +621,24 @@ mod tests {
             now,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn expired_claim_can_be_recovered_but_live_claim_cannot() {
+        let now = UtcDateTime::parse("2026-03-07T01:00:00Z").unwrap();
+        let until = UtcDateTime::parse("2026-03-07T01:05:00Z").unwrap();
+        let later = UtcDateTime::parse("2026-03-07T01:10:00Z").unwrap();
+        let mut target = sample_pending_target();
+        target
+            .claim(ClaimToken::new(target.id, now), until, now)
+            .unwrap();
+        assert!(target
+            .claim(ClaimToken::new(target.id, now), later, now)
+            .is_err());
+        target
+            .claim(ClaimToken::new(target.id, until), later, until)
+            .unwrap();
+        assert_eq!(target.claim_until_utc_at, Some(later));
     }
 
     #[test]

@@ -1,519 +1,257 @@
-import { describe, expect, it } from "vitest";
-
-import type { ContractOverview } from "../api/contracts-api";
+import { expect, test } from "vitest";
+import type { Detail } from "../api/contracts-api";
 import {
-  buildContractPayload,
-  createContractFormState,
-  type ContractFormState,
+  draft,
+  build,
+  asMoney,
+  integer,
+  reconcile,
+  moveFirst,
+  fieldForIssue,
+  changedFields,
+  cycleForDate,
+  changeRenewalDate,
+  period,
+  cadence,
 } from "./contract-form";
 
-function baseContractOverview(): ContractOverview {
+test.each(["1.5", "1a", "0", "-1", "4294967296", ""])("rejects invalid interval %s", (v) => {
+  expect(() => integer(v, "cycle")).toThrow();
+});
+test("amount input preserves decimal digits and validates grouping", () => {
+  expect(asMoney({ amount: "1,234.50", currency: "USD" }, "price")).toEqual({
+    amount: "1234.50",
+    currency: "USD",
+  });
+  expect(() => asMoney({ amount: "12,00", currency: "JPY" }, "price")).toThrow("桁区切り");
+});
+test("untouched default does not require a date", () => {
+  const d = draft(null);
+  d.title = "Video";
+  expect(build(d, null, false).command.terms?.billing).toEqual({ kind: "unspecified" });
+  d.changedCycle = true;
+  expect(() => build(d, null, true)).toThrow();
+});
+test("preview omits incomplete prices without changing save input", () => {
+  const d = draft(null, "2027-01-30");
+  d.title = "Video";
+  d.price.amount = "1,";
+  const result = build(d, null, true);
+  expect(result.command.terms?.pricing).toBeNull();
+  expect(result.command.terms?.billing.kind).toBe("recurring");
+  expect(() => build(d, null, false)).toThrow();
+});
+
+test("a short month keeps the anchor, but moving to the tenth changes it", () => {
+  const p = period({ kind: "months", every: 1, day: 30 });
+  for (const [on, day] of [
+    ["2027-02-28", 30],
+    ["2027-03-10", 10],
+  ] as const) {
+    expect(cadence(cycleForDate(p, on), on, "cycle").day).toBe(day);
+  }
+});
+
+test("preview identifies independent incomplete fields without dropping the billing date", () => {
+  const d = draft(null, "2027-02-28");
+  d.price.amount = "1,";
+  d.limit = "before_renewal";
+  d.days = "-1";
+  const preview = build(d, null, true);
+  expect(Object.keys(preview.errors).sort()).toEqual(["days", "price"]);
+  expect(preview.command.terms?.billing.kind).toBe("recurring");
+});
+
+const contract = (): Detail => {
+  const ongoing = { currency: "JPY", amount: "980" };
+  const identity = { id: "video", title: "Video", version: 1 };
+  const zone = "Asia/Tokyo";
   return {
-    contract: {
-      id: "cnt_1",
-      title: "Streaming",
-      notes: null,
-      state: "active",
-      pricing_schedule: [{ amount: "1200", currency: "JPY", duration: { type: "ongoing" } }],
-    },
+    ...identity,
+    notes: null,
     terms: {
-      timezone_id: "Asia/Tokyo",
-      schedule_config: { mode: "none" },
-      service_start_at: "2026-01-10",
-      free_trial_end_at: null,
-      first_charge_at: "2026-01-10",
-      billing_rule: null,
-      renewal_rule: null,
-      cancellation_deadline_at: null,
-      cancellation_deadline_hours_before: null,
-      cancellation_deadline_target_month: null,
-      cancellation_deadline_anchor: null,
-      cancellation_scheduled_at: null,
-      service_end_at: null,
+      zone,
+      start: null,
+      service_end: null,
+      trial: null,
+      deadline: null,
+      billing: {
+        kind: "recurring",
+        origin: { kind: "known_charge", on: "2026-12-15" },
+        following: { cadence: { kind: "months", day: 15, every: 1 } },
+      },
+      renewal: { kind: "with_billing" },
+      pricing: { ongoing, limited: [{ cycles: 1, price: { currency: "JPY", amount: "100" } }] },
     },
-    occurrences: [],
+    summary: {
+      ...identity,
+      zone,
+      as_of: "2027-01-01T00:00:00Z",
+      local_today: "2027-01-01",
+      state: "active",
+      paused_since: null,
+      cancel_on: null,
+      service_end: null,
+      next_charge: { kind: "scheduled", on: "2027-01-15", source: "recurring", price: ongoing },
+      next_renewal: "2027-01-15",
+      next_price_change: null,
+      day_ends: [],
+      next_deadline: null,
+      renewal_deadline: null,
+      remaining: { count: 0, subtotals: [], unpriced: 0, regular_unknown: false },
+    },
+    charges: [],
+    reference_charges: [],
+    cancellation: null,
+    recurring_notice_enabled: true,
+    suggested_pricing: { ongoing, limited: [] },
+    restored_renewal: null,
   };
-}
+};
+test("future changes do not reapply an introductory price, corrections retain the original terms", () => {
+  const old = contract();
+  expect(draft(old, "", true).limited).toEqual([]);
+  expect(draft(old).limited[0].cycles).toBe("1");
+  expect(build(draft(old), old, false).command.changes).toEqual({});
+});
+test("a lost save response distinguishes unchanged, applied and conflicting writes", () => {
+  const old = contract();
+  const next = { ...old, title: "New", version: 2, write_id: "mine" };
+  const outcome = (current: Detail) => reconcile(current, old, "mine");
+  expect(outcome(old)).toBe("retry");
+  expect(outcome(next)).toBe("saved");
+  const concurrent = { ...next, notes: "別端末", write_id: "other" };
+  expect(outcome(concurrent)).toBe("conflict");
+  expect(changedFields(old, concurrent)).toEqual(["サービス名", "メモ"]);
+  expect(outcome({ ...old, summary: { ...old.summary, local_today: "2027-01-02" } })).toBe(
+    "conflict",
+  );
+});
 
-function baseFormState(): ContractFormState {
-  return {
-    title: "Streaming",
-    notes: "",
-    state: "active",
-    pricing_phases: [{ amount: "1200", currency: "JPY", duration_type: "ongoing", cycles: "" }],
-    timezone_id: "Asia/Tokyo",
-    service_start_at: "2026-01-10",
-    free_trial_end_at: "",
-    first_charge_at: "",
-    automation_mode: "auto",
-    billing_cadence: "monthly",
-    billing_anchor_kind: "month_end",
-    billing_every: "",
-    billing_unit: "months",
-    renewal_every: "",
-    renewal_unit: "years",
-    cancellation_deadline_mode: "absolute",
-    cancellation_deadline_at: "",
-    cancellation_deadline_hours_before: "",
-    cancellation_deadline_target_month: null,
-    cancellation_scheduled_at: "",
-    service_end_at: "",
-  };
-}
+test("extending the trial preserves the provider's March 15 renewal", () => {
+  const d = draft(contract());
+  d.title = "Video";
+  d.first = true;
+  d.separate = true;
+  d.on = "2027-02-01";
+  d.following = "2027-03-15";
+  const moved = { ...d, ...moveFirst(d, "2027-03-01") };
+  expect(build(moved, null, false).command.terms?.billing).toMatchObject({
+    origin: { on: "2027-03-01" },
+    following: { first: "2027-03-15", cadence: { day: 15 } },
+  });
+  expect(() => build({ ...d, ...moveFirst(d, "2027-04-01") }, null, false)).toThrow();
+});
 
-describe("createContractFormState", () => {
-  it("uses backend auto schedule metadata for monthly schedules", () => {
-    const contract: ContractOverview = {
-      ...baseContractOverview(),
-      terms: {
-        ...baseContractOverview().terms,
-        schedule_config: {
-          mode: "auto",
-          auto_schedule: {
-            cadence: "monthly",
-            anchor_kind: "month_end",
-          },
+test.each([
+  ["command.confirmed_pricing.ongoing.amount", "price"],
+  ["command.confirmed_pricing.limited[1].price.amount", "price1"],
+  ["command.changes.billing.following.cadence.every", "cycle.every"],
+  ["command.renewal.cadence.every", "renewCycle.every"],
+  ["command.changes.renewal.cadence.month", "renewCycle.month"],
+  ["command.terms.billing.following.cadence.day", "cycle.day"],
+  ["command.cadence.day", "cycle.day"],
+])("focuses the corresponding input for %s", (path, name) => {
+  expect(fieldForIssue(path, draft(null))).toBe(name);
+});
+
+test.each(["independent", "none", "with_billing"] as const)(
+  "keeps %s renewal across billing changes",
+  (renewal) => {
+    const d = draft(null, "2027-01-15");
+    d.title = "Video";
+    d.renewal = renewal;
+    d.renewOn = "2027-07-01";
+    const initial = build(d, null, false).command.terms?.renewal;
+    for (const frequency of ["once", "unspecified", "recurring"] as const) {
+      d.frequency = frequency;
+      const expected =
+        frequency !== "recurring" && renewal === "with_billing" ? { kind: "none" } : initial;
+      for (const preview of [true, false])
+        expect(build(d, null, preview).command.terms?.renewal).toEqual(expected);
+    }
+  },
+);
+
+test("changing to annual billing keeps only a genuinely separate second date", () => {
+  const old = contract();
+  const billing = old.terms.billing;
+  if (billing.kind !== "recurring") throw new Error("Expected recurring billing");
+  for (const first of [undefined, "2027-03-15"]) {
+    if (first) billing.following.first = first;
+    const d = draft(old);
+    d.cycle = period({ kind: "years", every: 1 });
+    const changes = build(d, old, false).command.changes;
+    expect(changes).toEqual({
+      billing: {
+        ...billing,
+        following: {
+          ...billing.following,
+          cadence: { kind: "years", every: 1, month: first ? 3 : 12, day: 15 },
         },
       },
-    };
+    });
+  }
+});
 
-    const actual = createContractFormState(contract, "UTC");
-
-    expect(actual.automation_mode).toBe("auto");
-    expect(actual.billing_cadence).toBe("monthly");
-    expect(actual.billing_anchor_kind).toBe("month_end");
-  });
-
-  it("uses backend auto schedule metadata for yearly schedules", () => {
-    const contract: ContractOverview = {
-      ...baseContractOverview(),
-      terms: {
-        ...baseContractOverview().terms,
-        schedule_config: {
-          mode: "auto",
-          auto_schedule: {
-            cadence: "yearly",
-            anchor_kind: "charge_day",
-          },
-        },
-      },
-    };
-
-    const actual = createContractFormState(contract, "UTC");
-
-    expect(actual.automation_mode).toBe("auto");
-    expect(actual.billing_cadence).toBe("yearly");
-    expect(actual.billing_anchor_kind).toBe("charge_day");
-  });
-
-  it("uses backend none schedule metadata for one-off contracts", () => {
-    const actual = createContractFormState(baseContractOverview(), "UTC");
-
-    expect(actual.automation_mode).toBe("auto");
-    expect(actual.billing_cadence).toBe("none");
-    expect(actual.billing_anchor_kind).toBe("charge_day");
-  });
-
-  it("uses backend manual schedule metadata without inferring auto mode", () => {
-    const contract: ContractOverview = {
-      ...baseContractOverview(),
-      terms: {
-        ...baseContractOverview().terms,
-        schedule_config: { mode: "manual" },
-        billing_rule: {
-          every: 2,
-          unit: "months",
-          anchor_at: "2026-01-10",
-          anchor_kind: "exact_day",
-        },
-      },
-    };
-
-    const actual = createContractFormState(contract, "UTC");
-
-    expect(actual.automation_mode).toBe("manual");
-    expect(actual.billing_cadence).toBe("monthly");
-  });
-
-  it("detects renewal mode from cancellation_deadline_hours_before without anchor", () => {
-    const contract: ContractOverview = {
-      ...baseContractOverview(),
-      terms: {
-        ...baseContractOverview().terms,
-        cancellation_deadline_hours_before: 48,
-      },
-    };
-
-    const actual = createContractFormState(contract, "UTC");
-
-    expect(actual.cancellation_deadline_mode).toBe("renewal");
-    expect(actual.cancellation_deadline_hours_before).toBe("48");
-  });
-
-  it("defaults to absolute mode when no offset is present", () => {
-    const actual = createContractFormState(baseContractOverview(), "UTC");
-
-    expect(actual.cancellation_deadline_mode).toBe("absolute");
-    expect(actual.cancellation_deadline_hours_before).toBe("");
-  });
-
-  it("restores target_month from server value", () => {
-    const contract: ContractOverview = {
-      ...baseContractOverview(),
-      terms: {
-        ...baseContractOverview().terms,
-        cancellation_deadline_hours_before: 48,
-        cancellation_deadline_target_month: 12,
-      },
-    };
-
-    const actual = createContractFormState(contract, "UTC");
-
-    expect(actual.cancellation_deadline_target_month).toBe(12);
-  });
-
-  it("defaults target_month to null when not set", () => {
-    const actual = createContractFormState(baseContractOverview(), "UTC");
-
-    expect(actual.cancellation_deadline_target_month).toBeNull();
+test("removing a trial keeps only an accepted first charge", () => {
+  const d = draft(null);
+  d.title = "動画";
+  d.trial = true;
+  d.last = "2027-01-20";
+  const removeTrial = (value: typeof d) =>
+    build({ ...value, trial: false }, null, false).command.terms;
+  expect(removeTrial(d)?.billing).toEqual({ kind: "unspecified" });
+  expect(removeTrial({ ...d, ...moveFirst(d, "2027-01-21") })).toMatchObject({
+    trial: null,
+    billing: {
+      kind: "recurring",
+      origin: { kind: "first", on: "2027-01-21" },
+      following: { cadence: { kind: "months", day: 21 } },
+    },
   });
 });
 
-describe("buildContractPayload", () => {
-  it("builds auto schedule payload without manual recurrence rules", () => {
-    const actual = buildContractPayload(baseFormState());
-
-    expect(actual.terms.auto_schedule).toEqual({
-      cadence: "monthly",
-      anchor_kind: "month_end",
-    });
-    expect(actual.terms.billing_rule).toBeUndefined();
-    expect(actual.terms.renewal_rule).toBeUndefined();
-    expect(actual.terms.service_start_at).toBe("2026-01-10");
-  });
-
-  it("builds yearly auto schedule payload with a charge-day anchor", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      billing_cadence: "yearly",
-      billing_anchor_kind: "month_end",
-    });
-
-    expect(actual.terms.auto_schedule).toEqual({
-      cadence: "yearly",
-      anchor_kind: "charge_day",
-    });
-  });
-
-  it("omits schedule rules when auto mode is set to none", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      billing_cadence: "none",
-      first_charge_at: "2026-01-10",
-    });
-
-    expect(actual.terms.auto_schedule).toBeUndefined();
-    expect(actual.terms.billing_rule).toBeUndefined();
-    expect(actual.terms.renewal_rule).toBeUndefined();
-  });
-
-  it("builds manual recurrence payload without auto schedule", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      automation_mode: "manual",
-      first_charge_at: "2026-01-15",
-      billing_every: "1",
-      billing_unit: "months",
-      renewal_every: "1",
-      renewal_unit: "years",
-    });
-
-    expect(actual.terms.auto_schedule).toBeUndefined();
-    expect(actual.terms.billing_rule).toEqual({
+test.each([30, "end"] as const)(
+  "monthly anchor %s survives a change to annual billing and back",
+  (day) => {
+    const on = "2027-02-28";
+    const monthly = period({ kind: "months", day, every: 1 });
+    const annual = { ...monthly, kind: "years", annualDay: "29" } as const;
+    expect(cadence(annual, on, "cycle")).toEqual({ kind: "years", day: 29, month: 2, every: 1 });
+    expect(cadence({ ...annual, kind: "months" }, on, "cycle")).toEqual({
+      kind: "months",
+      day,
       every: 1,
-      unit: "months",
-      anchor_at: "2026-01-15",
     });
-    expect(actual.terms.renewal_rule).toEqual({
-      every: 1,
-      unit: "years",
-      anchor_at: "2026-01-10",
-    });
-  });
+  },
+);
 
-  it("sends cancellation_deadline_hours_before in renewal mode", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      cancellation_deadline_mode: "renewal",
-      cancellation_deadline_hours_before: "48",
-    });
-
-    expect(actual.terms.cancellation_deadline_hours_before).toBe(48);
-    expect(actual.terms.cancellation_deadline_at).toBeUndefined();
-  });
-
-  it("sends cancellation_deadline_at in absolute mode", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      cancellation_deadline_mode: "absolute",
-      cancellation_deadline_at: "2026-06-01T09:00",
-    });
-
-    expect(actual.terms.cancellation_deadline_at).toBe("2026-06-01T09:00:00");
-    expect(actual.terms.cancellation_deadline_hours_before).toBeUndefined();
-  });
-
-  it("omits both deadline fields when renewal mode has empty value", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      cancellation_deadline_mode: "renewal",
-      cancellation_deadline_hours_before: "",
-    });
-
-    expect(actual.terms.cancellation_deadline_hours_before).toBeUndefined();
-    expect(actual.terms.cancellation_deadline_at).toBeUndefined();
-  });
-
-  it("omits deadline hours when offset value is non-numeric", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      cancellation_deadline_mode: "renewal",
-      cancellation_deadline_hours_before: "abc",
-    });
-
-    expect(actual.terms.cancellation_deadline_hours_before).toBeUndefined();
-  });
-
-  it("accepts zero offset as end-of-renewal-day deadline", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      cancellation_deadline_mode: "renewal",
-      cancellation_deadline_hours_before: "0",
-    });
-
-    expect(actual.terms.cancellation_deadline_hours_before).toBe(0);
-  });
-
-  it("sends target_month in renewal mode when set", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      cancellation_deadline_mode: "renewal",
-      cancellation_deadline_hours_before: "48",
-      cancellation_deadline_target_month: 12,
-    });
-
-    expect(actual.terms.cancellation_deadline_target_month).toBe(12);
-  });
-
-  it("omits target_month in absolute mode", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      cancellation_deadline_mode: "absolute",
-      cancellation_deadline_target_month: 12,
-    });
-
-    expect(actual.terms.cancellation_deadline_target_month).toBeUndefined();
-  });
-
-  it("omits target_month when null", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      cancellation_deadline_mode: "renewal",
-      cancellation_deadline_hours_before: "48",
-      cancellation_deadline_target_month: null,
-    });
-
-    expect(actual.terms.cancellation_deadline_target_month).toBeUndefined();
-  });
-
-  it("sends anchor trial_end in payload", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      cancellation_deadline_mode: "trial_end",
-      cancellation_deadline_hours_before: "6",
-    });
-
-    expect(actual.terms.cancellation_deadline_anchor).toBe("trial_end");
-    expect(actual.terms.cancellation_deadline_hours_before).toBe(6);
-    expect(actual.terms.cancellation_deadline_at).toBeUndefined();
-    expect(actual.terms.cancellation_deadline_target_month).toBeUndefined();
-  });
-
-  it("sends anchor renewal in payload", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      cancellation_deadline_mode: "renewal",
-      cancellation_deadline_hours_before: "48",
-    });
-
-    expect(actual.terms.cancellation_deadline_anchor).toBe("renewal");
-    expect(actual.terms.cancellation_deadline_hours_before).toBe(48);
-  });
-
-  it("omits anchor in absolute mode", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      cancellation_deadline_mode: "absolute",
-      cancellation_deadline_at: "2026-06-01T09:00",
-    });
-
-    expect(actual.terms.cancellation_deadline_anchor).toBeUndefined();
-  });
-
-  it("omits target_month in trial_end mode", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      cancellation_deadline_mode: "trial_end",
-      cancellation_deadline_hours_before: "6",
-      cancellation_deadline_target_month: 12,
-    });
-
-    expect(actual.terms.cancellation_deadline_target_month).toBeUndefined();
-  });
-});
-
-describe("createContractFormState — defaultDate", () => {
-  it("uses defaultDate as service_start_at for new contract", () => {
-    const actual = createContractFormState(null, "UTC", "2026-04-15");
-
-    expect(actual.service_start_at).toBe("2026-04-15");
-  });
-
-  it("ignores defaultDate when contract already has service_start_at", () => {
-    const actual = createContractFormState(baseContractOverview(), "UTC", "2026-04-15");
-
-    expect(actual.service_start_at).toBe("2026-01-10");
-  });
-
-  it("falls back to empty string when defaultDate is null", () => {
-    const actual = createContractFormState(null, "UTC", null);
-
-    expect(actual.service_start_at).toBe("");
-  });
-
-  it("falls back to empty string when defaultDate is omitted", () => {
-    const actual = createContractFormState(null, "UTC");
-
-    expect(actual.service_start_at).toBe("");
-  });
-});
-
-describe("createContractFormState — multi-phase pricing", () => {
-  it("maps multi-phase pricing_schedule to form state", () => {
-    const contract: ContractOverview = {
-      ...baseContractOverview(),
-      contract: {
-        ...baseContractOverview().contract,
-        pricing_schedule: [
-          { amount: "500", currency: "JPY", duration: { type: "limited", cycles: 3 } },
-          { amount: "1200", currency: "JPY", duration: { type: "ongoing" } },
-        ],
-      },
-    };
-
-    const actual = createContractFormState(contract, "UTC");
-
-    expect(actual.pricing_phases).toEqual([
-      { amount: "500", currency: "JPY", duration_type: "limited", cycles: "3" },
-      { amount: "1200", currency: "JPY", duration_type: "ongoing", cycles: "" },
-    ]);
-  });
-
-  it("defaults to single ongoing phase for new contract", () => {
-    const actual = createContractFormState(null, "UTC");
-
-    expect(actual.pricing_phases).toEqual([
-      { amount: "", currency: "JPY", duration_type: "ongoing", cycles: "" },
-    ]);
-  });
-});
-
-describe("buildContractPayload — multi-phase pricing", () => {
-  it("builds multi-phase pricing_schedule from form state", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      pricing_phases: [
-        { amount: "500", currency: "JPY", duration_type: "limited", cycles: "3" },
-        { amount: "1200", currency: "JPY", duration_type: "ongoing", cycles: "" },
-      ],
-    });
-
-    expect(actual.pricing_schedule).toEqual([
-      { amount: "500", currency: "JPY", duration: { type: "limited", cycles: 3 } },
-      { amount: "1200", currency: "JPY", duration: { type: "ongoing" } },
-    ]);
-  });
-
-  it.each([
-    ["empty cycles", ""],
-    ["zero cycles", "0"],
-    ["non numeric cycles", "abc"],
-  ])("rejects limited phase with %s", (_label, cycles) => {
-    expect(() =>
-      buildContractPayload({
-        ...baseFormState(),
-        pricing_phases: [
-          { amount: "500", currency: "JPY", duration_type: "limited", cycles },
-          { amount: "1200", currency: "JPY", duration_type: "ongoing", cycles: "" },
-        ],
-      }),
-    ).toThrow("料金フェーズ1の回数は1以上の整数で入力してください。");
-  });
-
-  it("filters out phases with empty amounts", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      pricing_phases: [
-        { amount: "", currency: "JPY", duration_type: "limited", cycles: "3" },
-        { amount: "1200", currency: "JPY", duration_type: "ongoing", cycles: "" },
-      ],
-    });
-
-    expect(actual.pricing_schedule).toEqual([
-      { amount: "1200", currency: "JPY", duration: { type: "ongoing" } },
-    ]);
-  });
-
-  it("returns undefined pricing_schedule when all phases empty", () => {
-    const actual = buildContractPayload({
-      ...baseFormState(),
-      pricing_phases: [{ amount: "", currency: "JPY", duration_type: "ongoing", cycles: "" }],
-    });
-
-    expect(actual.pricing_schedule).toBeUndefined();
-  });
-});
-
-describe("createContractFormState — anchor detection", () => {
-  it("detects trial_end mode from anchor", () => {
-    const contract: ContractOverview = {
-      ...baseContractOverview(),
-      terms: {
-        ...baseContractOverview().terms,
-        cancellation_deadline_hours_before: 6,
-        cancellation_deadline_anchor: "trial_end",
-      },
-    };
-
-    const actual = createContractFormState(contract, "UTC");
-
-    expect(actual.cancellation_deadline_mode).toBe("trial_end");
-    expect(actual.cancellation_deadline_hours_before).toBe("6");
-  });
-
-  it("detects renewal mode from hours and anchor", () => {
-    const contract: ContractOverview = {
-      ...baseContractOverview(),
-      terms: {
-        ...baseContractOverview().terms,
-        cancellation_deadline_hours_before: 48,
-        cancellation_deadline_anchor: "renewal",
-      },
-    };
-
-    const actual = createContractFormState(contract, "UTC");
-
-    expect(actual.cancellation_deadline_mode).toBe("renewal");
-    expect(actual.cancellation_deadline_hours_before).toBe("48");
+test.each([
+  [
+    { kind: "years", every: 1, month: 3, day: 15 },
+    "2027-04-20",
+    { kind: "years", every: 1, month: 4, day: 20 },
+  ],
+  [
+    { kind: "years", every: 1, month: 2, day: 29 },
+    "2027-02-28",
+    { kind: "years", every: 1, month: 2, day: 29 },
+  ],
+  [{ kind: "months", every: 1, day: 30 }, "2027-02-28", { kind: "months", every: 1, day: 30 }],
+  [
+    { kind: "months", every: 1, day: "end" },
+    "2027-02-28",
+    { kind: "months", every: 1, day: "end" },
+  ],
+] as const)("independent renewal %o moved to %s", (old, on, expected) => {
+  const d = draft(null, "2027-01-10");
+  d.title = "Video";
+  d.renewal = "independent";
+  const next = { ...d, ...changeRenewalDate(period(old), on) };
+  expect(build(next, null, false).command.terms?.renewal).toEqual({
+    kind: "independent",
+    first: on,
+    cadence: expected,
   });
 });

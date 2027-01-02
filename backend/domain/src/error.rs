@@ -1,5 +1,4 @@
 use crate::{
-    contract::OccurrenceActionState,
     event::EventActionState,
     notification::NotificationStatus,
     temporal::{RecurrenceAnchorKind, RecurrenceUnit},
@@ -67,7 +66,6 @@ impl fmt::Display for RangeField {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionState {
     Event(EventActionState),
-    Occurrence(OccurrenceActionState),
     Notification(NotificationStatus),
 }
 
@@ -75,7 +73,6 @@ impl ActionState {
     fn entity(&self) -> &'static str {
         match self {
             Self::Event(_) => "ordinary_event",
-            Self::Occurrence(_) => "contract_occurrence",
             Self::Notification(_) => "notification_target",
         }
     }
@@ -85,7 +82,6 @@ impl fmt::Display for ActionState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Event(s) => fmt::Debug::fmt(s, f),
-            Self::Occurrence(s) => fmt::Debug::fmt(s, f),
             Self::Notification(s) => fmt::Debug::fmt(s, f),
         }
     }
@@ -135,9 +131,6 @@ pub enum DomainError {
     },
     MissingRenewalRuleForRenewal,
     MissingFreeTrialEndAtForTrialEnd,
-    EmptyPricingSchedule,
-    LastPhaseMustBeOngoing,
-    OngoingPhaseMustBeLast,
 }
 
 impl fmt::Display for DomainError {
@@ -175,13 +168,6 @@ impl fmt::Display for DomainError {
             }
             Self::MissingFreeTrialEndAtForTrialEnd => {
                 f.write_str("trial_end anchor requires free_trial_end_at")
-            }
-            Self::EmptyPricingSchedule => {
-                f.write_str("pricing schedule must have at least one phase")
-            }
-            Self::LastPhaseMustBeOngoing => f.write_str("the last pricing phase must be ongoing"),
-            Self::OngoingPhaseMustBeLast => {
-                f.write_str("only the last pricing phase may be ongoing")
             }
         }
     }

@@ -1,14 +1,111 @@
-import type { LoaderFunctionArgs } from "react-router";
+import { redirect, type LoaderFunctionArgs } from "react-router";
+import { requestJson, withQuery } from "@/shared/lib/http";
+import type { CalendarItem } from "@/features/calendar";
 
-import { requestJson } from "@/shared/lib/http";
-
-export type ContractState = "trial" | "active" | "cancellation_scheduled" | "cancelled" | "paused";
-
-export type RecurrenceUnit = "days" | "weeks" | "months" | "years";
-export type RecurrenceAnchorKind = "exact_day" | "month_start" | "month_end";
-export type ContractBillingCadence = "monthly" | "yearly";
-export type ContractBillingAnchorKind = "charge_day" | "month_start" | "month_end";
-
+export type Money = { amount: string; currency: string };
+export type Pricing = { ongoing: Money; limited: { price: Money; cycles: number }[] };
+export type Cadence = {
+  kind: "days" | "weeks" | "months" | "years";
+  every: number;
+  day?: number | "end";
+  month?: number;
+};
+export type Billing =
+  | { kind: "unspecified" }
+  | { kind: "once"; on: string }
+  | {
+      kind: "recurring";
+      origin: { kind: "first" | "known_charge"; on: string };
+      following: { first?: string; cadence: Cadence };
+    };
+export type Renewal =
+  | { kind: "none" | "with_billing" }
+  | { kind: "independent"; first: string; cadence: Cadence };
+export type Terms = {
+  zone: string;
+  start: string | null;
+  service_end: string | null;
+  trial: {
+    last_day: string;
+    deadline: { kind: "absolute"; at: string } | { kind: "before_end"; hours: number } | null;
+  } | null;
+  billing: Billing;
+  renewal: Renewal;
+  pricing: Pricing | null;
+  deadline:
+    | { kind: "absolute"; at: string }
+    | { kind: "before_renewal"; days: number; time: string | null; target_month: number | null }
+    | null;
+};
+export type Regular =
+  | { kind: "none" | "unknown" | "until_service_end" }
+  | { kind: "through"; on: string };
+export type Cancellation = {
+  recorded_on: string;
+  last_service_day: string | null;
+  regular: Regular;
+  settlement: { on: string; amount: Money | null } | null;
+};
+export type Charge = {
+  on: string;
+  source: "first" | "recurring" | "once" | "settlement";
+  price: Money | null;
+  related_deadline?: { basis: "trial" | "renewal"; at: string; show_from: string } | null;
+  replaces_on?: string;
+  notice_due?: boolean;
+};
+export type Summary = {
+  id: string;
+  title: string;
+  version: number;
+  as_of: string;
+  local_today: string;
+  zone: string;
+  state: "active" | "paused" | "cancelled";
+  paused_since: string | null;
+  cancel_on: string | null;
+  service_end: string | null;
+  next_charge:
+    | ({ kind: "scheduled" } & Charge)
+    | { kind: "unconfirmed"; settlement: Charge | null }
+    | { kind: "paused" | "unspecified" | "none" };
+  next_renewal: string | null;
+  next_price_change: (Charge & { cadence: Cadence }) | null;
+  day_ends: string[];
+  next_deadline: string | null;
+  renewal_deadline: string | null;
+  remaining: {
+    last_regular?: Charge | null;
+    count: number;
+    subtotals: Money[];
+    unpriced: number;
+    regular_unknown: boolean;
+  };
+  elapsed_deadline?: string | null;
+  plan_deadline?: string | null;
+  plan_notice?: string | null;
+  notes?: string | null;
+};
+export type Detail = {
+  write_id?: string | null;
+  last_charges?: Charge[];
+  check_remaining_at?: string | null;
+  id: string;
+  version: number;
+  title: string;
+  notes: string | null;
+  terms: Terms;
+  summary: Summary;
+  charges: Charge[];
+  reference_charges: Charge[];
+  cancellation: Cancellation | null;
+  recurring_notice_enabled: boolean;
+  contract_notices_enabled?: boolean;
+  suggested_pricing: Pricing | null;
+  restored_renewal: string | null;
+  removed_settlement?: Cancellation["settlement"];
+};
+export type Collection<T> = { items: T[]; issues: { id: string | null; code: string }[] };
 export type OccurrenceKind =
   | "free_trial_end"
   | "first_charge"
@@ -17,225 +114,51 @@ export type OccurrenceKind =
   | "cancellation_deadline"
   | "cancellation_scheduled"
   | "service_end";
-
-export type OccurrenceActionState =
-  | "pending"
-  | "completed"
-  | "paid"
-  | "renewed"
-  | "cancellation_done";
-
-export type RecurrenceRule = {
-  every: number;
-  unit: RecurrenceUnit;
-  anchor_at: string;
-  anchor_kind?: RecurrenceAnchorKind;
+const labels = {
+  free_trial_end: "無料期間終了",
+  first_charge: "初回請求",
+  billing: "請求",
+  renewal: "更新",
+  cancellation_deadline: "解約期限",
+  cancellation_scheduled: "解約予定",
+  service_end: "利用終了",
 };
-
-export type ContractAutoSchedule = {
-  cadence: ContractBillingCadence;
-  anchor_kind: ContractBillingAnchorKind;
-};
-
-export type ContractScheduleConfig =
-  | { mode: "none" }
-  | { mode: "manual" }
-  | { mode: "auto"; auto_schedule: ContractAutoSchedule };
-
-export type ContractOccurrence = {
-  id: string;
-  contract_id: string;
-  occurrence_kind: OccurrenceKind;
-  occurs_local_at: string;
-  timezone_id: string;
-  action_state: OccurrenceActionState;
-  notification_minutes_before?: number | null;
-  amount_snapshot?: string | null;
-  currency_snapshot?: string | null;
-  terms_version?: number;
-};
-
-export type PhaseDuration = { type: "limited"; cycles: number } | { type: "ongoing" };
-export type PricingPhase = { amount: string; currency: string; duration: PhaseDuration };
-
-export type ContractOverview = {
-  contract: {
-    id: string;
-    title: string;
-    notes: string | null;
-    state: ContractState;
-    pricing_schedule: PricingPhase[] | null;
-  };
-  terms: {
-    timezone_id: string;
-    schedule_config: ContractScheduleConfig;
-    service_start_at: string;
-    free_trial_end_at: string | null;
-    first_charge_at: string | null;
-    billing_rule: RecurrenceRule | null;
-    renewal_rule: RecurrenceRule | null;
-    cancellation_deadline_at: string | null;
-    cancellation_deadline_hours_before: number | null;
-    cancellation_deadline_target_month: number | null;
-    cancellation_deadline_anchor: "trial_end" | "renewal" | null;
-    cancellation_scheduled_at: string | null;
-    service_end_at: string | null;
-  };
-  occurrences: ContractOccurrence[];
-};
-
-export type ContractOccurrenceDetail = {
-  contract: ContractOverview["contract"];
-  occurrence: ContractOccurrence;
-};
-
-export type ContractPayload = {
-  title: string;
-  notes?: string;
-  state: ContractState;
-  pricing_schedule?: PricingPhase[];
-  terms: {
-    timezone_id: string;
-    service_start_at: string;
-    free_trial_end_at?: string;
-    first_charge_at?: string;
-    auto_schedule?: ContractAutoSchedule;
-    billing_rule?: RecurrenceRule;
-    renewal_rule?: RecurrenceRule;
-    cancellation_deadline_at?: string;
-    cancellation_deadline_hours_before?: number;
-    cancellation_deadline_target_month?: number;
-    cancellation_deadline_anchor?: "trial_end" | "renewal";
-    cancellation_scheduled_at?: string;
-    service_end_at?: string;
-  };
-};
-
-export const contractStateOptions = [
-  { value: "active", label: "利用中" },
-  { value: "trial", label: "無料期間" },
-  { value: "cancellation_scheduled", label: "解約予定" },
-  { value: "paused", label: "停止中" },
-  { value: "cancelled", label: "解約済み" },
-] as const satisfies Array<{ value: ContractState; label: string }>;
-
-export const recurrenceUnitOptions: Array<{ value: RecurrenceUnit; label: string }> = [
-  { value: "days", label: "日ごと" },
-  { value: "weeks", label: "週ごと" },
-  { value: "months", label: "か月ごと" },
-  { value: "years", label: "年ごと" },
-];
-
-export const billingCadenceOptions: Array<{
-  value: ContractBillingCadence | "none";
-  label: string;
-}> = [
-  { value: "none", label: "繰り返しなし" },
-  { value: "monthly", label: "月払い" },
-  { value: "yearly", label: "年払い" },
-];
-
-export const billingAnchorOptions: Array<{
-  value: ContractBillingAnchorKind;
-  label: string;
-}> = [
-  { value: "charge_day", label: "初回請求日と同じ日付" },
-  { value: "month_start", label: "毎月1日" },
-  { value: "month_end", label: "毎月末日" },
-];
-
-export function formatContractStateLabel(state: ContractState) {
-  return contractStateOptions.find((option) => option.value === state)?.label ?? state;
-}
-
 export function formatOccurrenceKindLabel(kind: OccurrenceKind) {
-  switch (kind) {
-    case "free_trial_end":
-      return "無料期間終了";
-    case "first_charge":
-      return "初回請求";
-    case "billing":
-      return "請求日";
-    case "renewal":
-      return "更新日";
-    case "cancellation_deadline":
-      return "解約期限";
-    case "cancellation_scheduled":
-      return "解約予定日";
-    case "service_end":
-      return "利用終了日";
-  }
+  return labels[kind];
 }
-
-export function formatOccurrenceActionStateLabel(actionState: OccurrenceActionState) {
-  switch (actionState) {
-    case "pending":
-      return "未対応";
-    case "completed":
-      return "完了";
-    case "paid":
-      return "支払い済み";
-    case "renewed":
-      return "更新済み";
-    case "cancellation_done":
-      return "解約完了";
-  }
-}
-
-export async function contractsPageLoader({ request }: LoaderFunctionArgs) {
-  return requestJson<ContractOverview[]>("/contracts", {
-    signal: request.signal,
-  });
-}
-
-export async function contractPageLoader({
-  params,
-  request,
-}: LoaderFunctionArgs): Promise<ContractOverview | null> {
-  if (!params.contractId) {
-    return null;
-  }
-
-  return requestJson<ContractOverview>(`/contracts/${params.contractId}`, {
-    signal: request.signal,
-  });
-}
-
-export async function contractOccurrencePageLoader({
-  params,
-  request,
-}: LoaderFunctionArgs): Promise<ContractOccurrenceDetail> {
-  return requestJson<ContractOccurrenceDetail>(
-    `/contracts/${params.contractId}/occurrences/${params.occurrenceId}`,
-    {
-      signal: request.signal,
-    },
+export function money(price: Money | null) {
+  if (!price) return "金額未定";
+  const [integer, fraction] = price.amount.split(".");
+  return (
+    integer.replace(/\B(?=(\d{3})+(?!\d))/g, ",") +
+    (fraction === undefined ? "" : "." + fraction) +
+    (price.currency === "JPY" ? "円" : " " + price.currency)
   );
 }
-
-export async function saveContract(contractId: string | null, payload: ContractPayload) {
-  return requestJson<ContractOverview>(contractId ? `/contracts/${contractId}` : "/contracts", {
-    method: contractId ? "PATCH" : "POST",
-    body: JSON.stringify(payload),
-  });
+export async function contractsPageLoader({ request }: LoaderFunctionArgs) {
+  const requestedAt = Date.now();
+  const result = await requestJson<Collection<Summary>>("/contracts", { signal: request.signal });
+  return { ...result, requestedAt };
 }
-
-export async function deleteContract(contractId: string) {
-  return requestJson<{ ok: boolean }>(`/contracts/${contractId}`, {
-    method: "DELETE",
-  });
+export function getContract(id: string, signal?: AbortSignal) {
+  return requestJson<Detail>("/contracts/" + id, { signal });
 }
-
-export async function updateOccurrenceActionState(
-  contractId: string,
-  occurrenceId: string,
-  actionState: OccurrenceActionState,
-) {
-  return requestJson<ContractOccurrenceDetail>(
-    `/contracts/${contractId}/occurrences/${occurrenceId}/action-state`,
-    {
-      method: "PATCH",
-      body: JSON.stringify({ action_state: actionState }),
-    },
+export async function contractPageLoader({ params, request }: LoaderFunctionArgs) {
+  if (!params.contractId) return null;
+  const requestedAt = Date.now();
+  const [detail, settings] = await Promise.all([
+    getContract(params.contractId, request.signal),
+    requestJson<{ contract_enabled: boolean }>("/notification-preferences", {
+      signal: request.signal,
+    }).catch(() => null),
+  ]);
+  return { ...detail, requestedAt, contract_notices_enabled: settings?.contract_enabled };
+}
+export function contractOccurrencePageLoader({ params }: LoaderFunctionArgs) {
+  return redirect("/contracts/" + params.contractId);
+}
+export function occurrences(id: string, from: string, until: string) {
+  return requestJson<{ items: CalendarItem[] }>(
+    withQuery("/contracts/" + id + "/occurrences", { from, until }),
   );
 }
