@@ -66,7 +66,9 @@ function explain(e: unknown) {
 }
 function History({ detail }: { detail: Detail }) {
   const [rows, setRows] = useState<CalendarItem[]>([]);
-  const [from, setFrom] = useState(detail.summary.local_today);
+  const today = detail.summary.local_today;
+  const [loadedUntil, setLoadedUntil] = useState("");
+  const from = loadedUntil > today ? loadedUntil : today;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function load() {
@@ -75,7 +77,7 @@ function History({ detail }: { detail: Detail }) {
     try {
       const res = await occurrences(detail.id, from, until);
       setRows([...rows, ...res.items]);
-      setFrom(until);
+      setLoadedUntil(until);
       setError(res.items.length ? "" : "この期間に予定はありません。");
     } catch (e) {
       setError(explain(e));
@@ -85,7 +87,7 @@ function History({ detail }: { detail: Detail }) {
   }
   return (
     <div className="space-y-3">
-      {buildOccurrenceDisplayGroups(contractHistoryRows(rows), {
+      {buildOccurrenceDisplayGroups(contractHistoryRows(rows, today), {
         getId: (r) => r.calendar_item_id,
         getContractId: (r) => r.contract_id,
         getOccurrenceKind: (r) => r.occurrence_kind,
@@ -262,8 +264,8 @@ function Editor({
 }) {
   const navigate = useNavigate();
   const navigation = useNavigation();
+  const { revalidate } = useRevalidator();
   const canNavigate = useRef(false);
-  // A write can finish while the next screen is loading or after this editor has closed.
   useLayoutEffect(() => {
     canNavigate.current = navigation.state === "idle";
     return () => {
@@ -383,7 +385,8 @@ function Editor({
   }, [fieldErrors, busy]);
   const path = "/contracts/" + id;
   async function finish(destination: "detail" | "list") {
-    if (!canNavigate.current) return;
+    // The destination loader may have read the previous version before the write committed.
+    if (!canNavigate.current) return revalidate();
     setBusy(true);
     if (destination === "list") {
       await navigate("/contracts");
@@ -393,7 +396,7 @@ function Editor({
     }
   }
   async function checkWrite(write: { id: string; conflict: boolean }) {
-    if (!canNavigate.current) return;
+    if (!canNavigate.current) return revalidate();
     setError("保存結果を確認しています。");
     let current: Detail;
     try {

@@ -2263,6 +2263,41 @@ fn annual_plan_reminder_uses_the_original_deadline_even_after_it_passes() {
 }
 
 #[test]
+fn only_the_first_charge_at_the_new_rate_announces_the_change() {
+    let id = ContractId::new();
+    let record = contracts::candidate(
+        UserId::new(),
+        id,
+        None,
+        &monthly(id),
+        fixed_clock("2027-02-01T00:00:00Z").now(),
+        false,
+    )
+    .unwrap();
+    let bodies = [
+        "2027-03-28T00:00:00Z",
+        "2027-04-28T00:00:00Z",
+        "2027-05-28T00:00:00Z",
+    ]
+    .map(|now| {
+        notices::candidates(&record, fixed_clock(now).now())
+            .unwrap()
+            .into_iter()
+            .filter(|n| n.kind == "recurring")
+            .map(|n| n.body)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        bodies,
+        [
+            vec!["2027-03-30 定期請求予定・更新　500 JPY"],
+            vec!["2027-04-30 定期請求予定・更新（今回から料金変更）　980 JPY"],
+            vec!["2027-05-30 定期請求予定・更新　980 JPY"],
+        ]
+    );
+}
+
+#[test]
 fn a_charge_changed_to_a_same_day_settlement_gets_a_distinct_notice() {
     let owner = UserId::new();
     let id = ContractId::new();

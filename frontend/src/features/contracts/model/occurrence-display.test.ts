@@ -151,8 +151,28 @@ test("history keeps the cutoff until its renewal arrives on the next page", () =
     ...deadline,
     time: { kind: "instant", utc_at: "2027-02-28T09:00:00Z", zone: "Asia/Tokyo" },
   } as const;
-  expect(contractHistoryRows([earlier, deadline])).toEqual([earlier, deadline]);
-  expect(contractHistoryRows([earlier, deadline, renewal])).toEqual([earlier, renewal]);
+  expect(contractHistoryRows([earlier, deadline], "2027-02-28")).toEqual([earlier, deadline]);
+  expect(contractHistoryRows([earlier, deadline, renewal], "2027-02-28")).toEqual([
+    earlier,
+    renewal,
+  ]);
+});
+
+test("expanded pages advance with the contract day and keep today's local midnight", () => {
+  const charge = {
+    occurrence_kind: "billing",
+    time: { kind: "date", date: "2027-02-28" },
+  } as const;
+  const cutoff = {
+    occurrence_kind: "cancellation_deadline",
+    time: { kind: "instant", utc_at: "2027-02-28T15:00:00Z", zone: "Asia/Tokyo" },
+  } as const;
+  const lastDay = { ...cutoff, time: { ...charge.time, utc_at: cutoff.time.utc_at } } as const;
+  const next = { ...charge, time: { kind: "date", date: "2027-03-30" } } as const;
+  expect(contractHistoryRows([charge, lastDay, cutoff, next], "2027-03-01")).toEqual([
+    cutoff,
+    next,
+  ]);
 });
 
 test("a last day shows the cutoff abroad without turning ordinary dates into instants", () => {

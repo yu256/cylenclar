@@ -117,10 +117,11 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
             .map_err(|_| Error::Date)?;
         Ok(calculated_time(time, zone)?)
     };
+    let forecast = r.forecast()?;
     let trial_deadline = t.trial_deadline()?;
     let trial_charge = if let Some(trial) = t.trial {
         let first = tomorrow(trial.last_day)?;
-        match r.forecast()?.next_charge(first)? {
+        match forecast.next_charge(first)? {
             NextCharge::Scheduled(c) if c.source == Source::First && c.on == first => Some(c),
             _ => None,
         }
@@ -145,6 +146,13 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
                         .iter()
                         .any(|other| other.kind == K::Renewal && other.time.date(zone) == day);
                 let update = if linked { "・更新" } else { "" };
+                let change = if charge.source == Source::Recurring
+                    && forecast.next_price_change(day)? == Some(charge)
+                {
+                    "（今回から料金変更）"
+                } else {
+                    ""
+                };
                 let trial = if trial_charge == Some(charge) {
                     "無料期間終了後の"
                 } else {
@@ -161,7 +169,10 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
                     if kind == "settlement" { kind } else { "charge" },
                     at(day, if first { -6 } else { -48 })?,
                     if first { midnight(day, zone)? } else { end },
-                    format!("{when} {trial}{label}予定{update}　{}", money(charge.price)),
+                    format!(
+                        "{when} {trial}{label}予定{update}{change}　{}",
+                        money(charge.price)
+                    ),
                 )
             }
             K::Renewal if t.plan.renewal() == Renewal::WithBilling => continue,
@@ -206,7 +217,7 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
                                     .format("%H:%M")
                             ));
                         }
-                        if let NextCharge::Scheduled(c) = r.forecast()?.next_charge(day)? {
+                        if let NextCharge::Scheduled(c) = forecast.next_charge(day)? {
                             body.push_str(&format!("　{}の請求予定 {}", c.on, money(c.price)));
                         }
                     }

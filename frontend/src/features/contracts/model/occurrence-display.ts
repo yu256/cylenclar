@@ -57,11 +57,15 @@ export function buildOccurrenceDisplayGroups<T>(
 // Keep standalone deadlines until the associated renewal is loaded, even across pages.
 export function contractHistoryRows<
   T extends Pick<CalendarItem, "time" | "occurrence_kind" | "renewal_deadline">,
->(rows: T[]) {
-  const linked = new Set(
-    rows.flatMap((row) => (row.renewal_deadline ? [row.renewal_deadline] : [])),
+>(rows: T[], today: string) {
+  const upcoming = rows.filter(
+    ({ time }) =>
+      (time.kind === "date" ? time.date : utcToDateKeyInTimezone(time.utc_at, time.zone)) >= today,
   );
-  return rows.filter(
+  const linked = new Set(
+    upcoming.flatMap((row) => (row.renewal_deadline ? [row.renewal_deadline] : [])),
+  );
+  return upcoming.filter(
     (row) =>
       row.occurrence_kind !== "cancellation_deadline" ||
       !row.time.utc_at ||
