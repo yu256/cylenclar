@@ -107,7 +107,8 @@ function groupByDate(items: PendingDisplayItem[], viewerTz: string) {
 }
 
 export function PendingItemsPage() {
-  const { next_window_at, issues, items, days, status } = useLoaderData<PendingItemsPageData>();
+  const { requestedAt, next_window_at, issues, items, days, status } =
+    useLoaderData<PendingItemsPageData>();
   const navigate = useNavigate();
   const location = useLocation();
   const revalidator = useRevalidator();
@@ -119,7 +120,7 @@ export function PendingItemsPage() {
   const deferredSearchText = useDeferredValue(searchText);
 
   const viewerTz = detectUserTimezone();
-  useScheduleRefresh([viewerTz], [next_window_at, ...items.map((item) => item.time.utc_at)]);
+  useScheduleRefresh(requestedAt, [viewerTz], [next_window_at]);
   const displayItems = buildPendingDisplayItems(items);
   const selectedIdSet = new Set(selectedIds);
   const isBusy = isSubmitting || revalidator.state !== "idle";

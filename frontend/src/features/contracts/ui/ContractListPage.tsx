@@ -1,17 +1,17 @@
 import { useState } from "react";
 import { Link, useLoaderData } from "react-router";
 import { Plus } from "lucide-react";
-import type { Summary, Collection } from "../api/contracts-api";
+import type { contractsPageLoader } from "../api/contracts-api";
 import { Forecast, useRefresh } from "./Forecast";
 import { normalizeSearchText } from "@/shared/lib/utils";
 import { Card } from "@/shared/ui/card";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
 export function ContractListPage() {
-  const { items, issues } = useLoaderData<Collection<Summary>>();
+  const { items, issues, requestedAt } = useLoaderData<typeof contractsPageLoader>();
   const [query, setQuery] = useState("");
   const [unconfirmed, setUnconfirmed] = useState(false);
-  useRefresh(items);
+  useRefresh(requestedAt, items);
   const filtered = items.filter(
     (s) =>
       (!unconfirmed || s.next_charge.kind === "unconfirmed") &&

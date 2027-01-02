@@ -5,6 +5,7 @@ import { requestJson, withQuery } from "@/shared/lib/http";
 
 export type UpcomingItem = CalendarItem;
 export type UpcomingPageData = CalendarWindow & {
+  requestedAt: number;
   days: number;
 };
 
@@ -14,9 +15,10 @@ export async function upcomingPageLoader({
   const url = new URL(request.url);
   const daysParam = Number.parseInt(url.searchParams.get("days") ?? "30", 10);
   const days = [7, 30, 90].includes(daysParam) ? daysParam : 30;
+  const requestedAt = Date.now();
   const result = await requestJson<CalendarWindow>(withQuery("/upcoming", { days }), {
     signal: request.signal,
   });
 
-  return { ...result, days };
+  return { ...result, requestedAt, days };
 }

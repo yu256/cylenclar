@@ -6,8 +6,9 @@ import { detectUserTimezone } from "@/shared/lib/timezone";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 
-export function useRefresh(summaries: Summary[], enabled = true) {
+export function useRefresh(requestedAt: number | undefined, summaries: Summary[]) {
   useScheduleRefresh(
+    requestedAt,
     summaries.map((s) => s.zone),
     summaries.flatMap((s) => [
       s.next_deadline,
@@ -17,7 +18,6 @@ export function useRefresh(summaries: Summary[], enabled = true) {
       s.next_charge.kind === "scheduled" ? s.next_charge.related_deadline?.show_from : null,
       s.next_charge.kind === "scheduled" ? s.next_charge.related_deadline?.at : null,
     ]),
-    enabled,
   );
 }
 export function cadenceText({ kind, every }: Cadence) {
@@ -115,6 +115,7 @@ export function Forecast({
     );
   }
   const last = s.remaining.last_regular;
+  const isLastRegular = (row: Charge) => row.source === "recurring" && row.on === last?.on;
   const settlement = detail?.cancellation?.settlement;
   const showLast = last && !detail?.charges.some((row) => row.on === last.on);
   const showSettlement =
@@ -130,7 +131,7 @@ export function Forecast({
           </Badge>
           {!cancelled && c.kind === "scheduled" && (
             <span>
-              {last?.on === c.on ? "最後の通常請求" : sourceLabel[c.source]}
+              {isLastRegular(c) ? "最後の通常請求" : sourceLabel[c.source]}
               {combined && "・更新"}
             </span>
           )}
@@ -191,7 +192,7 @@ export function Forecast({
                   <span>
                     {row.source === "settlement"
                       ? "最終精算　"
-                      : last?.on === row.on
+                      : isLastRegular(row)
                         ? "最後の通常請求　"
                         : ""}
                     {row.on}　{money(row.price)}
@@ -199,7 +200,7 @@ export function Forecast({
                   {rowActions(row)}
                   {!(row.replaces_on && change) &&
                     row.source !== "settlement" &&
-                    last?.on !== row.on && (
+                    !isLastRegular(row) && (
                       <span className="text-muted-foreground">{sourceLabel[row.source]}</span>
                     )}
                 </div>
@@ -208,7 +209,8 @@ export function Forecast({
           )}
           {showLast && (
             <p>
-              最後の通常請求　{last.on}　{money(last.price)}
+              {isLastRegular(last) ? "最後の通常請求" : sourceLabel[last.source]}　{last.on}　
+              {money(last.price)}
             </p>
           )}
           {showSettlement && (

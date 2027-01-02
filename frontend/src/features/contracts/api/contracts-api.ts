@@ -135,21 +135,24 @@ export function money(price: Money | null) {
     (price.currency === "JPY" ? "円" : " " + price.currency)
   );
 }
-export function contractsPageLoader({ request }: LoaderFunctionArgs) {
-  return requestJson<Collection<Summary>>("/contracts", { signal: request.signal });
+export async function contractsPageLoader({ request }: LoaderFunctionArgs) {
+  const requestedAt = Date.now();
+  const result = await requestJson<Collection<Summary>>("/contracts", { signal: request.signal });
+  return { ...result, requestedAt };
 }
 export function getContract(id: string, signal?: AbortSignal) {
   return requestJson<Detail>("/contracts/" + id, { signal });
 }
 export async function contractPageLoader({ params, request }: LoaderFunctionArgs) {
   if (!params.contractId) return null;
+  const requestedAt = Date.now();
   const [detail, settings] = await Promise.all([
     getContract(params.contractId, request.signal),
     requestJson<{ contract_enabled: boolean }>("/notification-preferences", {
       signal: request.signal,
     }).catch(() => null),
   ]);
-  return { ...detail, contract_notices_enabled: settings?.contract_enabled };
+  return { ...detail, requestedAt, contract_notices_enabled: settings?.contract_enabled };
 }
 export function contractOccurrencePageLoader({ params }: LoaderFunctionArgs) {
   return redirect("/contracts/" + params.contractId);

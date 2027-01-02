@@ -107,7 +107,9 @@ pub async fn list<R: ContractRecordReader + EventReader>(
         },
         repo.list_contract_records(owner)
     );
-    // Rows outside the current window cannot tell the client when they will enter it.
+    // A scheduled instant still belongs to the window at equality. The browser
+    // can first observe its removal or overdue status one millisecond later.
+    let after = |at: UtcDateTime| UtcDateTime::new(at.as_utc() + Duration::milliseconds(1));
     let mut next_window_at: Option<UtcDateTime> = None;
     let mut consider = |at: UtcDateTime| {
         if at > now && next_window_at.is_none_or(|next| at < next) {
@@ -129,7 +131,7 @@ pub async fn list<R: ContractRecordReader + EventReader>(
             Window::Upcoming(days) => {
                 let enters = UtcDateTime::new(at.as_utc() - Duration::days(days.into()));
                 consider(enters);
-                if at < now || enters >= now {
+                if at < now || enters > now {
                     continue;
                 }
                 LocalDate::new(at.as_utc().date_naive())
@@ -151,7 +153,7 @@ pub async fn list<R: ContractRecordReader + EventReader>(
                 }
                 if let Some(days) = behind {
                     let exits = UtcDateTime::new(at.as_utc() + Duration::days(days.into()));
-                    consider(exits);
+                    consider(after(exits));
                     if exits < now {
                         continue;
                     }
@@ -159,6 +161,9 @@ pub async fn list<R: ContractRecordReader + EventReader>(
                 LocalDate::new(at.as_utc().date_naive())
             }
         };
+        if !matches!(window, Window::Calendar { .. }) {
+            consider(after(at));
+        }
         let id = event.id;
         let v = json!({"calendar_item_id":format!("oe:{id}"),"source_type":"ordinary_event","source_id":id,"contract_id":null,"title":event.title,"subtitle":event.description,"occurrence_kind":null,"visual_kind":visual_kind_for_event(event.event_kind),"time":time,"timezone_id":zone,"action_state":ViewActionState::from(event.action_state),"deep_link":format!("/events/{id}"),"is_overdue":at<now});
         items.push((day, Some(at), id.to_string(), 0, v));
@@ -211,8 +216,11 @@ pub async fn list<R: ContractRecordReader + EventReader>(
             continue;
         };
         for o in rows {
-            if matches!(window, Window::Upcoming(_)) && o.time.instant().is_some_and(|t| t < now) {
-                continue;
+            if let (Window::Upcoming(_), Some(at)) = (window, o.time.instant()) {
+                if at < now {
+                    continue;
+                }
+                consider(after(at));
             }
             items.push((
                 match (window, o.time) {

@@ -9,6 +9,7 @@ export type PendingItemsDayRange = "7" | "30" | "all";
 export type PendingItemsStatus = "pending" | "all";
 
 export type PendingItemsPageData = CalendarWindow & {
+  requestedAt: number;
   days: PendingItemsDayRange;
   status: PendingItemsStatus;
 };
@@ -57,11 +58,12 @@ export async function pendingItemsPageLoader({
   const status: PendingItemsStatus = statusParam === "all" ? "all" : "pending";
   const query = buildPendingItemsQuery(days, status);
 
+  const requestedAt = Date.now();
   const result = await requestJson<CalendarWindow>(withQuery("/pending-items", query), {
     signal: request.signal,
   });
 
-  return { ...result, days, status };
+  return { ...result, requestedAt, days, status };
 }
 
 export async function batchUpdateActionStates(input: BatchActionStateInput) {

@@ -1142,6 +1142,37 @@ async fn upcoming_list_only_returns_items_inside_horizon() {
 // --- auto_complete tests ---
 
 #[tokio::test]
+async fn upcoming_refresh_times_follow_the_inclusive_event_window() {
+    let owner = UserId::new();
+    let repo = MemoryRepository::default();
+    let clock = fixed_clock("2027-02-01T00:59:59Z");
+    events::create(
+        &repo,
+        &clock,
+        owner,
+        event_input("Meeting", "2027-02-08T10:00:00", EventKind::General, None),
+    )
+    .await
+    .unwrap();
+
+    let list = |now| calendar::list(&repo, owner, now, Window::Upcoming(7));
+    let before = list(clock.now()).await.unwrap();
+    assert_eq!(before["items"], json!([]));
+    assert_eq!(before["next_window_at"], "2027-02-01T01:00:00Z");
+    let enters = serde_json::from_value(before["next_window_at"].clone()).unwrap();
+    let entered = list(enters).await.unwrap();
+    assert_eq!(entered["items"][0]["title"], "Meeting");
+    let at = list(fixed_clock("2027-02-08T01:00:00Z").now())
+        .await
+        .unwrap();
+    assert_eq!(at["items"], entered["items"]);
+    let exits = serde_json::from_value(at["next_window_at"].clone()).unwrap();
+    let after = list(exits).await.unwrap();
+    assert_eq!(after["items"], json!([]));
+    assert!(after["next_window_at"].is_null());
+}
+
+#[tokio::test]
 async fn auto_complete_marks_expired_event_as_completed() {
     let owner_id = UserId::new();
     let repository = MemoryRepository::default();
@@ -1526,19 +1557,16 @@ async fn pending_items_includes_completed_when_status_all() {
 }
 
 #[tokio::test]
-async fn pending_items_marks_past_items_as_overdue() {
-    let owner_id = UserId::new();
-    let repository = MemoryRepository::default();
-    // Clock is after the event time (JST 09:00 = UTC 00:00)
-    let clock = fixed_clock("2026-03-06T00:00:00Z");
-
+async fn pending_refresh_marks_an_event_overdue_then_removes_it_after_the_last_day() {
+    let owner = UserId::new();
+    let repo = MemoryRepository::default();
+    let clock = fixed_clock("2026-03-01T00:00:00Z");
     events::create(
-        &repository,
-        // Use an earlier clock for creation so domain validation passes
-        &fixed_clock("2026-03-01T00:00:00Z"),
-        owner_id,
+        &repo,
+        &clock,
+        owner,
         event_input(
-            "Past",
+            "Deadline",
             "2026-03-04T09:00:00",
             EventKind::Deadline,
             NOTIFY_1_DAY,
@@ -1547,22 +1575,25 @@ async fn pending_items_marks_past_items_as_overdue() {
     .await
     .unwrap();
 
-    let data = calendar::list(
-        &repository,
-        owner_id,
-        clock.now(),
-        Window::Pending {
-            status: PendingItemStatusFilter::Pending,
-            behind: Some(7),
-            ahead: Some(30),
-        },
-    )
-    .await
-    .unwrap();
-    let items = data["items"].as_array().unwrap();
-
-    assert_eq!(items.len(), 1);
-    assert!(items[0]["is_overdue"] == true);
+    let window = Window::Pending {
+        status: PendingItemStatusFilter::Pending,
+        behind: Some(7),
+        ahead: Some(30),
+    };
+    let list = |now| calendar::list(&repo, owner, now, window);
+    let at = list(fixed_clock("2026-03-04T00:00:00Z").now())
+        .await
+        .unwrap();
+    assert_eq!(at["items"][0]["is_overdue"], false);
+    let overdue = serde_json::from_value(at["next_window_at"].clone()).unwrap();
+    let past = list(overdue).await.unwrap();
+    assert_eq!(past["items"][0]["is_overdue"], true);
+    let last = list(fixed_clock("2026-03-11T00:00:00Z").now())
+        .await
+        .unwrap();
+    assert_eq!(last["items"], past["items"]);
+    let exits = serde_json::from_value(last["next_window_at"].clone()).unwrap();
+    assert_eq!(list(exits).await.unwrap()["items"], json!([]));
 }
 
 #[tokio::test]

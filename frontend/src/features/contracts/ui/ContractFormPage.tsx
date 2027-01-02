@@ -7,9 +7,15 @@ import {
   useNavigation,
   useSearchParams,
 } from "react-router";
-import { getContract, money, occurrences, type Charge, type Detail } from "../api/contracts-api";
 import {
-  asMoney,
+  getContract,
+  money,
+  occurrences,
+  type Charge,
+  type Detail,
+  type contractPageLoader,
+} from "../api/contracts-api";
+import {
   build,
   draft,
   FieldError,
@@ -112,19 +118,25 @@ function History({ detail }: { detail: Detail }) {
   );
 }
 export function ContractFormPage() {
-  const data = useLoaderData<Detail | null>();
+  const data = useLoaderData<typeof contractPageLoader>();
   const [params] = useSearchParams();
   return <ContractScreen key={data?.id ?? "new"} record={data} date={params.get("date") ?? ""} />;
 }
 
-function ContractScreen({ record, date }: { record: Detail | null; date: string }) {
+function ContractScreen({
+  record,
+  date,
+}: {
+  record: Awaited<ReturnType<typeof contractPageLoader>>;
+  date: string;
+}) {
   const [editing, setEditing] = useState<Action | null>(record ? null : "create");
   const [selected, setSelected] = useState<Charge>();
   const [base, setBase] = useState(record);
   const { revalidate } = useRevalidator();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  useRefresh(record ? [record.summary] : [], !editing);
+  useRefresh(editing ? undefined : record?.requestedAt, record ? [record.summary] : []);
   function begin(action: Action, c?: Charge) {
     setBase(record);
     setSelected(c);
@@ -286,7 +298,6 @@ function Editor({
   const [busy, setBusy] = useState(false);
   const locked = busy || !!pendingWrite || deleted;
   const form = useRef<HTMLFormElement>(null);
-  const sequence = useRef(0);
   const today = old?.summary.local_today;
   const due = old?.summary.next_charge.kind === "scheduled" && old.summary.next_charge.on === today;
   const trialOverlap =
@@ -339,10 +350,9 @@ function Editor({
     if (e instanceof FieldError) validation[e.field] = e.message;
     warning = explain(e);
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (locked || latest) return;
     const controller = new AbortController();
-    const current = ++sequence.current;
     setPreview(null);
     setServer("");
     if (!key) return;
@@ -353,10 +363,10 @@ function Editor({
         signal: controller.signal,
       })
         .then((value) => {
-          if (current === sequence.current && !controller.signal.aborted) setPreview(value);
+          if (!controller.signal.aborted) setPreview(value);
         })
         .catch((e: unknown) => {
-          if (!controller.signal.aborted && current === sequence.current) setServer(explain(e));
+          if (!controller.signal.aborted) setServer(explain(e));
         });
     }, 280);
     return () => {
@@ -474,13 +484,6 @@ function Editor({
       setBusy(false);
     }
   }
-  function pendingPrice() {
-    try {
-      return d.price.amount ? money(asMoney(d.price, "price")) : "金額未定";
-    } catch {
-      return "金額を確認してください";
-    }
-  }
   const delta = old && preview && (edit || future) ? changeText(old, preview) : "";
   const footer =
     preview &&
@@ -492,7 +495,7 @@ function Editor({
   ) : (
     <p>
       {edit && d.on
-        ? d.on + "　" + pendingPrice() + "・以降は未計算"
+        ? d.on + (key && !server ? "　請求額を計算中…" : "　請求額は未計算")
         : key
           ? "計算中…"
           : "条件を入力してください"}

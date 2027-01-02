@@ -92,7 +92,7 @@ function groupByDate(items: UpcomingDisplayItem[], viewerTz: string) {
 }
 
 export function UpcomingPage() {
-  const { next_window_at, issues, items, days } = useLoaderData<UpcomingPageData>();
+  const { requestedAt, next_window_at, issues, items, days } = useLoaderData<UpcomingPageData>();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchText, setSearchText] = useState("");
@@ -100,8 +100,9 @@ export function UpcomingPage() {
 
   const viewerTz = detectUserTimezone();
   useScheduleRefresh(
+    requestedAt,
     [viewerTz],
-    [next_window_at, ...items.flatMap((item) => [item.renewal_deadline, item.time.utc_at])],
+    [next_window_at, ...items.map((item) => item.renewal_deadline)],
   );
   const displayItems = buildUpcomingDisplayItems(items);
 
