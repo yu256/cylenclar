@@ -10,6 +10,7 @@ export {
 export {
   buildOccurrenceDisplayGroups,
   formatOccurrenceDisplayGroupLabel,
+  formatOccurrenceTime,
   resolveOccurrenceDisplayGroupLink,
 } from "./model/occurrence-display";
 export async function loadContractFormPage() {

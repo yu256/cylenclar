@@ -1,5 +1,12 @@
-import { useEffect, useRef, useState } from "react";
-import { Link, useRevalidator, useLoaderData, useNavigate, useSearchParams } from "react-router";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  Link,
+  useRevalidator,
+  useLoaderData,
+  useNavigate,
+  useNavigation,
+  useSearchParams,
+} from "react-router";
 import { getContract, money, occurrences, type Charge, type Detail } from "../api/contracts-api";
 import {
   asMoney,
@@ -16,6 +23,7 @@ import {
 import {
   buildOccurrenceDisplayGroups,
   formatOccurrenceDisplayGroupLabel,
+  formatOccurrenceTime,
   contractHistoryRows,
 } from "../model/occurrence-display";
 import { actions, type Action, useRemaining, useSchedule } from "./contract-actions";
@@ -27,7 +35,6 @@ import { Card } from "@/shared/ui/card";
 import { Switch } from "@/shared/ui/switch";
 import type { CalendarItem } from "@/features/calendar";
 import { detectUserTimezone } from "@/shared/lib/timezone";
-import { formatDualTimezoneLabel } from "@/shared/lib/datetime";
 
 function explain(e: unknown) {
   if (e instanceof FieldError) return e.message;
@@ -90,16 +97,7 @@ function History({ detail }: { detail: Detail }) {
             className="flex flex-wrap justify-between gap-2 border-b pb-2 text-sm"
             key={row.calendar_item_id}
           >
-            <span>
-              {row.time.kind === "date"
-                ? row.time.date
-                : formatDualTimezoneLabel(
-                    row.time.utc_at,
-                    row.time.zone,
-                    detectUserTimezone(),
-                    true,
-                  )}
-            </span>
+            <span>{formatOccurrenceTime(row, detectUserTimezone(), true)}</span>
             <span>{formatOccurrenceDisplayGroupLabel(group)}</span>
           </div>
         );
@@ -263,6 +261,15 @@ function Editor({
   close: () => void;
 }) {
   const navigate = useNavigate();
+  const navigation = useNavigation();
+  const canNavigate = useRef(false);
+  // A write can finish while the next screen is loading or after this editor has closed.
+  useLayoutEffect(() => {
+    canNavigate.current = navigation.state === "idle";
+    return () => {
+      canNavigate.current = false;
+    };
+  }, [navigation.state]);
   const [id] = useState(() => old?.id ?? crypto.randomUUID());
   const future = action === "change_schedule" || action === "resume";
   const [d, setD] = useState(() => draft(old, date, future));
@@ -375,12 +382,18 @@ function Editor({
     } else form.current?.querySelector<HTMLElement>("#contract-error")?.focus();
   }, [fieldErrors, busy]);
   const path = "/contracts/" + id;
-  async function returnToDetail() {
+  async function finish(destination: "detail" | "list") {
+    if (!canNavigate.current) return;
     setBusy(true);
-    await navigate(path, { replace: true });
-    close();
+    if (destination === "list") {
+      await navigate("/contracts");
+    } else {
+      await navigate(path, { replace: true });
+      close();
+    }
   }
   async function checkWrite(write: { id: string; conflict: boolean }) {
+    if (!canNavigate.current) return;
     setError("保存結果を確認しています。");
     let current: Detail;
     try {
@@ -388,7 +401,7 @@ function Editor({
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
         setPendingWrite(undefined);
-        if (action === "delete") await navigate("/contracts");
+        if (action === "delete") await finish("list");
         else if (old) {
           setDeleted(true);
           setError("契約が削除されたため保存できません。");
@@ -402,7 +415,7 @@ function Editor({
     setPendingWrite(undefined);
     const result = reconcile(current, old, write.id);
     if (result === "saved") {
-      await returnToDetail();
+      await finish("detail");
     } else if (result === "retry" && !write.conflict) {
       setError("変更は保存されていません。入力内容を確認してもう一度保存してください。");
     } else {
@@ -440,14 +453,14 @@ function Editor({
           method: "DELETE",
           headers: { "If-Match": String(old?.version) },
         });
-        await navigate("/contracts");
+        await finish("list");
         return;
       }
       await requestJson<Detail>(old ? path : "/contracts", {
         method: old ? "PATCH" : "POST",
         body: JSON.stringify({ ...body, write_id: writeId }),
       });
-      await returnToDetail();
+      await finish("detail");
     } catch (e) {
       if (e instanceof ApiError && e.status === 422) {
         setError(explain(e));
@@ -593,7 +606,7 @@ function Editor({
               type="button"
               variant="ghost"
               disabled={busy}
-              onClick={() => void returnToDetail()}
+              onClick={() => void finish("detail")}
             >
               {pendingWrite ? "契約の詳細を開く" : "変更を破棄して戻る"}
             </Button>

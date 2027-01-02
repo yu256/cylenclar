@@ -10,6 +10,7 @@ import {
   fieldForIssue,
   changedFields,
   cycleForDate,
+  changeRenewalDate,
   period,
   cadence,
 } from "./contract-form";
@@ -225,3 +226,32 @@ test.each([30, "end"] as const)(
     });
   },
 );
+
+test.each([
+  [
+    { kind: "years", every: 1, month: 3, day: 15 },
+    "2027-04-20",
+    { kind: "years", every: 1, month: 4, day: 20 },
+  ],
+  [
+    { kind: "years", every: 1, month: 2, day: 29 },
+    "2027-02-28",
+    { kind: "years", every: 1, month: 2, day: 29 },
+  ],
+  [{ kind: "months", every: 1, day: 30 }, "2027-02-28", { kind: "months", every: 1, day: 30 }],
+  [
+    { kind: "months", every: 1, day: "end" },
+    "2027-02-28",
+    { kind: "months", every: 1, day: "end" },
+  ],
+] as const)("independent renewal %o moved to %s", (old, on, expected) => {
+  const d = draft(null, "2027-01-10");
+  d.title = "Video";
+  d.renewal = "independent";
+  const next = { ...d, ...changeRenewalDate(period(old), on) };
+  expect(build(next, null, false).command.terms?.renewal).toEqual({
+    kind: "independent",
+    first: on,
+    cadence: expected,
+  });
+});

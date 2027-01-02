@@ -7,11 +7,11 @@ import type { UpcomingItem, UpcomingPageData } from "../api/upcoming-api";
 import {
   buildOccurrenceDisplayGroups,
   formatOccurrenceDisplayGroupLabel,
+  formatOccurrenceTime,
   resolveOccurrenceDisplayGroupLink,
 } from "@/features/contracts";
 import {
   formatDayLabel,
-  formatDualTimezoneLabel,
   formatRelativeDayLabel,
   utcToDateKeyInTimezone,
 } from "@/shared/lib/datetime";
@@ -101,10 +101,7 @@ export function UpcomingPage() {
   const viewerTz = detectUserTimezone();
   useScheduleRefresh(
     [viewerTz, ...items.map((item) => item.timezone_id)],
-    items.flatMap((item) => [
-      item.renewal_deadline,
-      item.time.kind === "date" ? null : item.time.utc_at,
-    ]),
+    items.flatMap((item) => [item.renewal_deadline, item.time.utc_at]),
   );
   const displayItems = buildUpcomingDisplayItems(items);
 
@@ -211,13 +208,7 @@ export function UpcomingPage() {
                           <div className="space-y-1">
                             <div className="text-sm font-semibold">{item.display_title}</div>
                             <div className="text-xs text-muted-foreground">
-                              {item.time.kind === "date"
-                                ? item.time.date
-                                : formatDualTimezoneLabel(
-                                    item.time.utc_at,
-                                    item.timezone_id,
-                                    viewerTz,
-                                  )}
+                              {formatOccurrenceTime(item, viewerTz)}
                             </div>
                           </div>
                         </div>

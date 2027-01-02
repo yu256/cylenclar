@@ -5,6 +5,7 @@ import {
   asMoney,
   required,
   cadence,
+  changeRenewalDate,
   cycleForDate,
   FieldError,
   pricing,
@@ -308,9 +309,7 @@ export function useSchedule(
             label="更新日"
             type="date"
             value={d.renewOn}
-            set={(renewOn) =>
-              patch({ renewOn, renewCycle: { ...d.renewCycle, day: "", month: "" } })
-            }
+            set={(renewOn) => patch(changeRenewalDate(d.renewCycle, renewOn))}
           />
         )}
       </>

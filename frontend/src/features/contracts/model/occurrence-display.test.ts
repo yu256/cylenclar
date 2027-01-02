@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   buildOccurrenceDisplayGroups,
   contractHistoryRows,
+  formatOccurrenceTime,
   formatOccurrenceDisplayGroupLabel,
   resolveOccurrenceDisplayGroupLink,
 } from "./occurrence-display";
@@ -152,4 +153,22 @@ test("history keeps the cutoff until its renewal arrives on the next page", () =
   } as const;
   expect(contractHistoryRows([earlier, deadline])).toEqual([earlier, deadline]);
   expect(contractHistoryRows([earlier, deadline, renewal])).toEqual([earlier, renewal]);
+});
+
+test("a last day shows the cutoff abroad without turning ordinary dates into instants", () => {
+  const timezone_id = "Asia/Tokyo";
+  const viewer = "America/Los_Angeles";
+  const utc_at = "2027-01-08T15:00:00Z";
+  const date = { kind: "date", date: "2027-01-08" } as const;
+  const cutoff = { time: { ...date, utc_at }, timezone_id };
+  expect(formatOccurrenceTime(cutoff, timezone_id)).toBe("2027-01-08まで");
+  expect(formatOccurrenceTime(cutoff, viewer)).toBe("2027-01-08まで（JST） → 2027-01-08 07:00 PT");
+  expect(formatOccurrenceTime({ time: date, timezone_id }, viewer)).toBe("2027-01-08");
+  expect(
+    formatOccurrenceTime(
+      { time: { kind: "instant", zone: timezone_id, utc_at }, timezone_id },
+      timezone_id,
+      true,
+    ),
+  ).toBe("2027-01-09 00:00（JST）");
 });

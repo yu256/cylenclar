@@ -141,6 +141,10 @@ export function cycleForDate(cycle: Period, date: string): Period {
   };
 }
 
+export function changeRenewalDate(cycle: Period, renewOn: string) {
+  return { renewOn, renewCycle: cycleForDate(cycle, renewOn) };
+}
+
 export function cadence(p: Period, date: string, prefix: string): Cadence {
   const result: Cadence = { kind: p.kind, every: integer(p.every, prefix + ".every") };
   if (p.kind === "months" || p.kind === "years")

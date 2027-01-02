@@ -1,6 +1,10 @@
 import type { CalendarItem } from "@/features/calendar";
-import { formatDualTimezoneLabel, utcToDateKeyInTimezone } from "@/shared/lib/datetime";
-import { detectUserTimezone } from "@/shared/lib/timezone";
+import {
+  formatDualTimezoneLabel,
+  formatViewerLocalTime,
+  utcToDateKeyInTimezone,
+} from "@/shared/lib/datetime";
+import { detectUserTimezone, formatTimezoneShortLabel } from "@/shared/lib/timezone";
 import { money, formatOccurrenceKindLabel, type OccurrenceKind } from "../api/contracts-api";
 
 export type OccurrenceDisplayGroup<T> = {
@@ -69,11 +73,40 @@ export function deadlineDay(at: string, zone: string, dayEnd: boolean) {
   return utcToDateKeyInTimezone(dayEnd ? new Date(Date.parse(at) - 1).toISOString() : at, zone);
 }
 
-export function formatDeadline(at: string, zone: string, dayEnd: boolean) {
-  const viewer = detectUserTimezone();
-  const exact = formatDualTimezoneLabel(at, zone, viewer, true);
-  if (!dayEnd) return exact;
-  return deadlineDay(at, zone, true) + "まで" + (viewer === zone ? "" : "（" + exact + "）");
+export function formatOccurrenceTime(
+  { time, timezone_id }: Pick<CalendarItem, "time" | "timezone_id">,
+  viewer: string,
+  withDate = false,
+) {
+  if (time.kind === "instant")
+    return formatDualTimezoneLabel(
+      time.utc_at,
+      timezone_id,
+      viewer,
+      withDate || timezone_id !== viewer,
+    );
+  return time.utc_at ? formatDeadline(time.utc_at, timezone_id, true, viewer) : time.date;
+}
+
+export function formatDeadline(
+  at: string,
+  zone: string,
+  dayEnd: boolean,
+  viewer = detectUserTimezone(),
+) {
+  if (!dayEnd) return formatDualTimezoneLabel(at, zone, viewer, true);
+  const last = deadlineDay(at, zone, true) + "まで";
+  if (viewer === zone) return last;
+  const local = utcToDateKeyInTimezone(at, viewer) + " " + formatViewerLocalTime(at, viewer);
+  return (
+    last +
+    "（" +
+    formatTimezoneShortLabel(zone) +
+    "） → " +
+    local +
+    " " +
+    formatTimezoneShortLabel(viewer)
+  );
 }
 
 export function formatOccurrenceDisplayGroupLabel(

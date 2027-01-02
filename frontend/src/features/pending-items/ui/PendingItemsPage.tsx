@@ -15,11 +15,11 @@ import {
 import {
   buildOccurrenceDisplayGroups,
   formatOccurrenceDisplayGroupLabel,
+  formatOccurrenceTime,
   resolveOccurrenceDisplayGroupLink,
 } from "@/features/contracts";
 import {
   formatDayLabel,
-  formatDualTimezoneLabel,
   formatRelativeDayLabel,
   utcToDateKeyInTimezone,
 } from "@/shared/lib/datetime";
@@ -366,13 +366,7 @@ export function PendingItemsPage() {
                           <div className="space-y-1">
                             <div className="text-sm font-semibold">{item.display_title}</div>
                             <div className="text-xs text-muted-foreground">
-                              {item.time.kind === "date"
-                                ? item.time.date
-                                : formatDualTimezoneLabel(
-                                    item.time.utc_at,
-                                    item.timezone_id,
-                                    viewerTz,
-                                  )}
+                              {formatOccurrenceTime(item, viewerTz)}
                             </div>
                           </div>
                         </div>

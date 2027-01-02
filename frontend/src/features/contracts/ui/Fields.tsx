@@ -1,6 +1,7 @@
 import { createContext, useContext } from "react";
 import type { Money } from "../api/contracts-api";
 import {
+  changeRenewalDate,
   cycleForDate,
   effectiveRenewal,
   moveFirst,
@@ -409,9 +410,7 @@ export function TermsFields({
                 label="最初の更新日"
                 type="date"
                 value={d.renewOn}
-                set={(renewOn) =>
-                  patch({ renewOn, renewCycle: cycleForDate(d.renewCycle, renewOn) })
-                }
+                set={(renewOn) => patch(changeRenewalDate(d.renewCycle, renewOn))}
               />
               <Cycle
                 prefix="renewCycle"
