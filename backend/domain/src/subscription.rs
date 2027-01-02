@@ -161,6 +161,12 @@ impl Terms {
     pub fn local_date(&self, now: UtcDateTime) -> LocalDate {
         LocalDate::new(LocalDateTime::from_utc(now, &self.zone).as_naive().date())
     }
+    pub fn trial_deadline_is_day_end(&self) -> bool {
+        matches!(
+            self.trial.and_then(|trial| trial.deadline),
+            Some(TrialDeadline::BeforeEnd { hours: 0 })
+        )
+    }
     pub fn trial_deadline(&self) -> Result<Option<UtcDateTime>, Invalid> {
         let Some(Trial {
             last_day,

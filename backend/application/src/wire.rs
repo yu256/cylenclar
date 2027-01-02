@@ -300,13 +300,9 @@ impl TermsInput {
         let mut input = Self::from(t);
         // Storage always keeps the concrete date. Only a gap off the normal cadence
         // needs an explicit date when the user corrects the interval.
-        if let Billing::Recurring { origin, following } = t.plan.billing() {
-            if Schedule::new(origin.date(), following.cadence()).and_then(Schedule::next)
-                == Ok(following)
-            {
-                if let BillingInput::Recurring { following, .. } = &mut input.billing {
-                    following.first = None;
-                }
+        if let BillingInput::Recurring { following, .. } = &mut input.billing {
+            if t.plan.billing().separate_origin().is_none() {
+                following.first = None;
             }
         }
         input

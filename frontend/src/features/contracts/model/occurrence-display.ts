@@ -1,5 +1,5 @@
 import type { CalendarItem } from "@/features/calendar";
-import { formatDualTimezoneLabel } from "@/shared/lib/datetime";
+import { formatDualTimezoneLabel, utcToDateKeyInTimezone } from "@/shared/lib/datetime";
 import { detectUserTimezone } from "@/shared/lib/timezone";
 import { money, formatOccurrenceKindLabel, type OccurrenceKind } from "../api/contracts-api";
 
@@ -50,9 +50,43 @@ export function buildOccurrenceDisplayGroups<T>(
   return groups;
 }
 
+// Keep standalone deadlines until the associated renewal is loaded, even across pages.
+export function contractHistoryRows<
+  T extends Pick<CalendarItem, "time" | "occurrence_kind" | "renewal_deadline">,
+>(rows: T[]) {
+  const linked = new Set(
+    rows.flatMap((row) => (row.renewal_deadline ? [row.renewal_deadline] : [])),
+  );
+  return rows.filter(
+    (row) =>
+      row.occurrence_kind !== "cancellation_deadline" ||
+      !row.time.utc_at ||
+      !linked.has(row.time.utc_at),
+  );
+}
+
+export function deadlineDay(at: string, zone: string, dayEnd: boolean) {
+  return utcToDateKeyInTimezone(dayEnd ? new Date(Date.parse(at) - 1).toISOString() : at, zone);
+}
+
+export function formatDeadline(at: string, zone: string, dayEnd: boolean) {
+  const viewer = detectUserTimezone();
+  const exact = formatDualTimezoneLabel(at, zone, viewer, true);
+  if (!dayEnd) return exact;
+  return deadlineDay(at, zone, true) + "まで" + (viewer === zone ? "" : "（" + exact + "）");
+}
+
 export function formatOccurrenceDisplayGroupLabel(
   group: OccurrenceDisplayGroup<
-    Pick<CalendarItem, "occurrence_kind" | "source" | "price" | "renewal_deadline" | "timezone_id">
+    Pick<
+      CalendarItem,
+      | "occurrence_kind"
+      | "source"
+      | "price"
+      | "renewal_deadline"
+      | "renewal_day_end"
+      | "timezone_id"
+    >
   >,
 ) {
   const item = group.items[0];
@@ -63,13 +97,13 @@ export function formatOccurrenceDisplayGroupLabel(
       : item.source === "once"
         ? "単発請求"
         : formatOccurrenceKindLabel(item.occurrence_kind);
-  const deadline = group.items.find((row) => row.renewal_deadline)?.renewal_deadline;
+  const renewal = group.items.find((row) => row.renewal_deadline);
   return [
     label + (group.kind === "billing_renewal" ? "・更新" : ""),
     item.source && money(item.price ?? null),
-    deadline &&
+    renewal?.renewal_deadline &&
       "更新の解約期限 " +
-        formatDualTimezoneLabel(deadline, item.timezone_id, detectUserTimezone(), true),
+        formatDeadline(renewal.renewal_deadline, renewal.timezone_id, !!renewal.renewal_day_end),
   ]
     .filter(Boolean)
     .join("　");

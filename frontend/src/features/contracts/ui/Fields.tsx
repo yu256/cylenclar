@@ -142,7 +142,7 @@ export function Cycle({
         name={prefix + ".kind"}
         label="周期"
         value={p.kind}
-        set={(kind) => set({ ...p, kind, day: "", month: "" })}
+        set={(kind) => set({ ...p, kind })}
         options={{ days: "日ごと", weeks: "週ごと", months: "か月ごと", years: "年ごと" }}
       />
       {p.kind === "years" && (
@@ -163,8 +163,8 @@ export function Cycle({
         <Choice
           name={prefix + ".day"}
           label="指定日"
-          value={p.day}
-          set={(day) => set({ ...p, day })}
+          value={p.kind === "years" ? p.annualDay : p.day}
+          set={(day) => set(p.kind === "years" ? { ...p, annualDay: day } : { ...p, day })}
           options={{
             "": "同じ日",
             ...Object.fromEntries(

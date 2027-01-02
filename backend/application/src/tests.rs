@@ -2538,6 +2538,10 @@ fn a_correction_recomputes_only_the_ordinary_following_date() {
         "2027-03-20"
     );
     assert_eq!(details["charges"][0]["on"], "2027-02-15");
+    assert!(details["charges"][0].get("replaces_on").is_none());
+    assert_eq!(details["charges"][1]["replaces_on"], "2027-03-20");
+    let later = contracts::detail(&moved, fixed_clock("2027-02-16T00:00:00Z").now()).unwrap();
+    assert_eq!(later["charges"][0]["replaces_on"], "2027-03-20");
 }
 
 #[test]
@@ -2554,4 +2558,87 @@ fn a_fixed_cutoff_is_still_visible_when_the_plan_is_recorded_that_night() {
     assert_eq!(summary["elapsed_deadline"], "2027-02-26T23:00:00Z");
     assert_eq!(summary["plan_deadline"], summary["elapsed_deadline"]);
     assert_eq!(summary["next_charge"]["on"], "2027-02-28");
+}
+
+#[test]
+fn trial_reminders_follow_the_confirmed_first_charge_through_pause() {
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let mut body = monthly(id);
+    let terms = &mut body["command"]["terms"];
+    terms["billing"]["origin"]["kind"] = json!("first");
+    terms["trial"] = json!({"last_day":"2027-02-27","deadline":{"kind":"before_end","hours":6}});
+    let created = fixed_clock("2027-02-20T01:00:00Z").now();
+    let now = fixed_clock("2027-02-26T01:00:00Z").now();
+    let record = contracts::candidate(owner, id, None, &body, created, false).unwrap();
+    let active = notices::candidates(&record, now).unwrap();
+    let deadline = active.iter().find(|n| n.kind == "deadline").unwrap();
+    assert!(deadline.body.contains("初回 2027-02-28 500 JPY"));
+    assert!(!active.iter().any(|n| n.kind == "trial_end"));
+
+    let pause = json!({"expected_version":1,"command":{"kind":"pause","local_today":"2027-02-26"}});
+    let paused = contracts::candidate(owner, id, Some(&record), &pause, now, false).unwrap();
+    let reminders = notices::candidates(&paused, now).unwrap();
+    let retained = reminders.iter().find(|n| n.key == deadline.key).unwrap();
+    assert_eq!(retained.body, "解約期限 2027-02-27 18:00");
+    assert!(reminders.iter().any(|n| n.kind == "trial_end"));
+    assert!(!reminders.iter().any(|n| n.kind == "first"));
+}
+
+#[test]
+fn month_end_cutoff_and_explicit_midnight_share_an_instant_but_not_a_calendar_day() {
+    let now = fixed_clock("2027-02-26T01:00:00Z").now();
+    let owner = UserId::new();
+    let id = ContractId::new();
+    let mut body = monthly(id);
+    let terms = &mut body["command"]["terms"];
+    terms["billing"]["origin"]["on"] = json!("2027-03-01");
+    terms["billing"]["following"]["cadence"]["day"] = json!(1);
+    for (days, time, expected) in [
+        (
+            1,
+            None,
+            json!({"kind":"date","date":"2027-02-28","utc_at":"2027-02-28T15:00:00Z"}),
+        ),
+        (
+            0,
+            Some("00:00:00"),
+            json!({"kind":"instant","utc_at":"2027-02-28T15:00:00Z","zone":"Asia/Tokyo"}),
+        ),
+    ] {
+        body["command"]["terms"]["deadline"] =
+            json!({"kind":"before_renewal","days":days,"time":time});
+        let r = contracts::candidate(owner, id, None, &body, now, false).unwrap();
+        let page = |from, until| {
+            let result = calendar::for_contract(
+                &r,
+                LocalDate::parse(from).unwrap(),
+                LocalDate::parse(until).unwrap(),
+                now,
+            )
+            .unwrap();
+            result["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["occurrence_kind"] == "cancellation_deadline")
+                .map(|row| row["time"].clone())
+                .collect::<Vec<_>>()
+        };
+        let feb = page("2027-02-28", "2027-03-01");
+        let mar = page("2027-03-01", "2027-03-02");
+        assert_eq!(feb.len(), usize::from(time.is_none()));
+        assert_eq!([feb, mar].concat(), vec![expected]);
+        let reminders = notices::candidates(&r, now).unwrap();
+        let notice = reminders.iter().find(|n| n.kind == "deadline").unwrap();
+        assert_eq!(json!(notice.expires), "2027-02-28T15:00:00Z");
+        assert_eq!(
+            notice.body,
+            if time.is_none() {
+                "解約期限 2027-02-28まで"
+            } else {
+                "解約期限 2027-03-01 00:00"
+            }
+        );
+    }
 }

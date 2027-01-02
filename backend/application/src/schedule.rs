@@ -8,6 +8,11 @@ pub enum Time {
     Date {
         date: LocalDate,
     },
+    #[serde(rename = "date")]
+    EndOfDay {
+        date: LocalDate,
+        utc_at: UtcDateTime,
+    },
     Instant {
         utc_at: UtcDateTime,
         zone: TimezoneId,
@@ -16,13 +21,13 @@ pub enum Time {
 impl Time {
     pub fn date(self, zone: TimezoneId) -> LocalDate {
         match self {
-            Self::Date { date } => date,
+            Self::Date { date } | Self::EndOfDay { date, .. } => date,
             Self::Instant { utc_at, .. } => local(utc_at, zone),
         }
     }
     pub fn instant(self) -> Option<UtcDateTime> {
         match self {
-            Self::Instant { utc_at, .. } => Some(utc_at),
+            Self::Instant { utc_at, .. } | Self::EndOfDay { utc_at, .. } => Some(utc_at),
             _ => None,
         }
     }
@@ -58,8 +63,7 @@ pub fn occurrences(
     let f = record.forecast()?;
     let mut rows = Vec::new();
     let dates = from..until;
-    let lower = midnight(from, zone)?;
-    let upper = midnight(until, zone)?;
+
     for c in f.charges(from, until)?.confirmed {
         rows.push(Occurrence {
             kind: if c.source == Source::First {
@@ -94,7 +98,7 @@ pub fn occurrences(
             });
         }
     }
-    rows.extend(deadlines(record, lower, upper)?);
+    rows.extend(deadlines(record, from, until, zone)?);
     rows.sort_by_key(|row| (row.time.date(zone), row.time.instant(), row.kind as u8));
     rows.dedup_by_key(|row| (row.kind, row.time.date(zone), row.time.instant()));
     Ok(rows)
@@ -102,36 +106,59 @@ pub fn occurrences(
 
 pub fn deadlines(
     record: &ContractRecord,
-    lower: UtcDateTime,
-    upper: UtcDateTime,
+    from: LocalDate,
+    until: LocalDate,
+    zone: TimezoneId,
 ) -> Result<Vec<Occurrence>, Invalid> {
+    if record.state().cancellation().is_some() {
+        return Ok(Vec::new());
+    }
     let t = record.terms();
-    let f = record.forecast()?;
     let mut rows = Vec::new();
-    if record.state().cancellation().is_none() {
-        let mut deadline = |utc_at, basis| {
+    let mut push = |utc_at, basis, end_on: Option<LocalDate>| {
+        let time = match end_on {
+            Some(date) => Time::EndOfDay { date, utc_at },
+            None => Time::Instant {
+                utc_at,
+                zone: t.zone,
+            },
+        };
+        if (from..until).contains(&time.date(zone)) {
             rows.push(Occurrence {
                 kind: Kind::CancellationDeadline,
-                time: Time::Instant {
-                    utc_at,
-                    zone: t.zone,
-                },
+                time,
                 charge: None,
                 basis,
-            })
-        };
-        for (at, basis) in [
-            (t.absolute()?, None),
-            (t.trial_deadline()?, t.trial.map(|trial| trial.last_day)),
-        ] {
-            if let Some(at) = at.filter(|at| (lower..upper).contains(at)) {
-                deadline(at, basis);
-            }
+            });
         }
-        if let Some(rule) = t.renewal_deadline() {
-            for d in f.deadlines(rule, t.zone, lower, upper)? {
-                deadline(d.at, Some(d.renewal));
+    };
+    if let Some(at) = t.absolute()? {
+        push(at, None, None);
+    }
+    if let Some(at) = t.trial_deadline()? {
+        let last = t.trial.map(|trial| trial.last_day);
+        push(at, last, last.filter(|_| t.trial_deadline_is_day_end()));
+    }
+    if let Some(rule) = t.renewal_deadline() {
+        // An inclusive last day belongs to the preceding calendar page at a month boundary.
+        let day_end = rule.boundary == Boundary::EndOfDay;
+        let bound = |date| {
+            if day_end {
+                midnight(tomorrow(date)?, t.zone)
+            } else {
+                midnight(date, zone)
             }
+        };
+        for d in record
+            .forecast()?
+            .deadlines(rule, t.zone, bound(from)?, bound(until)?)?
+        {
+            let last = if day_end {
+                Some(shift(d.renewal, -i64::from(rule.days_before))?)
+            } else {
+                None
+            };
+            push(d.at, Some(d.renewal), last);
         }
     }
     Ok(rows)

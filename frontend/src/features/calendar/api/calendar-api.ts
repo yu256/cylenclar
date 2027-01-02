@@ -39,10 +39,13 @@ export type CalendarItem = {
   action_state?: "pending" | "completed";
   source?: Charge["source"] | null;
   renewal_deadline?: string | null;
+  renewal_day_end?: boolean;
   price?: Charge["price"];
   is_overdue: boolean;
   timezone_id: string;
-  time: { kind: "date"; date: string } | { kind: "instant"; utc_at: string; zone: string };
+  time:
+    | { kind: "date"; date: string; utc_at?: string }
+    | { kind: "instant"; utc_at: string; zone: string };
   deep_link: string;
 };
 

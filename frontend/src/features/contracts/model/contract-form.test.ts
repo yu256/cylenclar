@@ -210,3 +210,18 @@ test("removing a trial keeps only an accepted first charge", () => {
     },
   });
 });
+
+test.each([30, "end"] as const)(
+  "monthly anchor %s survives a change to annual billing and back",
+  (day) => {
+    const on = "2027-02-28";
+    const monthly = period({ kind: "months", day, every: 1 });
+    const annual = { ...monthly, kind: "years", annualDay: "29" } as const;
+    expect(cadence(annual, on, "cycle")).toEqual({ kind: "years", day: 29, month: 2, every: 1 });
+    expect(cadence({ ...annual, kind: "months" }, on, "cycle")).toEqual({
+      kind: "months",
+      day,
+      every: 1,
+    });
+  },
+);

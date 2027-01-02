@@ -275,10 +275,7 @@ pub fn summary(record: &ContractRecord, now: UtcDateTime) -> Result<Value, Inval
         deadlines.extend(t.absolute()?);
         if let Some(at) = t.trial_deadline()? {
             deadlines.push(at);
-            if matches!(
-                t.trial.and_then(|trial| trial.deadline),
-                Some(TrialDeadline::BeforeEnd { hours: 0 })
-            ) {
+            if t.trial_deadline_is_day_end() {
                 day_ends.push(at);
             }
         }
@@ -309,7 +306,10 @@ pub fn summary(record: &ContractRecord, now: UtcDateTime) -> Result<Value, Inval
     let (plan_notice, plan_deadline) = match state.planned() {
         Some(day) => {
             let (start, limit) = crate::notices::plan_notice(record, day)?;
-            (Some(start), limit)
+            if let Some(crate::schedule::Time::EndOfDay { utc_at, .. }) = limit {
+                day_ends.push(utc_at);
+            }
+            (Some(start), limit.and_then(crate::schedule::Time::instant))
         }
         None => (None, None),
     };
@@ -361,6 +361,7 @@ pub fn detail(record: &ContractRecord, now: UtcDateTime) -> Result<Value, Invali
                 }
             )
             && matches!(t.plan.billing(), Billing::Recurring { .. })
+            && t.plan.billing().separate_origin() != Some(c.on)
         {
             row["replaces_on"] = json!(c.on);
         }

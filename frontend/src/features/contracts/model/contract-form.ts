@@ -9,7 +9,13 @@ import type {
 } from "../api/contracts-api";
 import { detectUserTimezone } from "@/shared/lib/timezone";
 
-export type Period = { kind: Cadence["kind"]; every: string; day: string; month: string };
+export type Period = {
+  kind: Cadence["kind"];
+  every: string;
+  day: string;
+  annualDay: string;
+  month: string;
+};
 export type Draft = {
   title: string;
   notes: string;
@@ -49,7 +55,8 @@ export function period(c?: Cadence): Period {
   return {
     kind: c?.kind ?? "months",
     every: String(c?.every ?? 1),
-    day: String(c?.day ?? ""),
+    day: c?.kind === "months" ? String(c.day ?? "") : "",
+    annualDay: c?.kind === "years" ? String(c.day ?? "") : "",
     month: String(c?.month ?? ""),
   };
 }
@@ -122,11 +129,16 @@ export function asMoney(m: Money, field: string): Money {
   return { ...m, amount: v.replaceAll(",", "") };
 }
 export function cycleForDate(cycle: Period, date: string): Period {
-  if (!date || (cycle.kind !== "months" && cycle.kind !== "years")) return cycle;
+  if (!date) return cycle;
   const [year, month, day] = date.split("-").map(Number);
   const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const clamped = day === last && Number(cycle.day) > day;
-  return { ...cycle, day: cycle.day === "end" || clamped ? cycle.day : "", month: "" };
+  const anchor = (value: string) => (day === last && Number(value) > day ? value : "");
+  return {
+    ...cycle,
+    day: cycle.day === "end" && day === last ? "end" : anchor(cycle.day),
+    annualDay: month === 2 ? anchor(cycle.annualDay) : "",
+    month: "",
+  };
 }
 
 export function cadence(p: Period, date: string, prefix: string): Cadence {
@@ -135,7 +147,12 @@ export function cadence(p: Period, date: string, prefix: string): Cadence {
     result.day =
       p.kind === "months" && p.day === "end"
         ? "end"
-        : integer(p.day || date.slice(8, 10), prefix + ".day", 1, 31);
+        : integer(
+            (p.kind === "years" ? p.annualDay : p.day) || date.slice(8, 10),
+            prefix + ".day",
+            1,
+            31,
+          );
   if (p.kind === "years")
     result.month = integer(p.month || date.slice(5, 7), prefix + ".month", 1, 12);
   return result;

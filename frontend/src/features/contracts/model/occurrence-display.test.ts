@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   buildOccurrenceDisplayGroups,
+  contractHistoryRows,
   formatOccurrenceDisplayGroupLabel,
   resolveOccurrenceDisplayGroupLink,
 } from "./occurrence-display";
@@ -132,4 +133,23 @@ test("merges a renewal across an unrelated item and retains the billing row firs
       getDeepLink: (i) => i.deepLink,
     }),
   ).toBe("/contracts/contract-1");
+});
+
+test("history keeps the cutoff until its renewal arrives on the next page", () => {
+  const utc_at = "2027-02-28T15:00:00Z";
+  const deadline = {
+    occurrence_kind: "cancellation_deadline",
+    time: { kind: "date", date: "2027-02-28", utc_at },
+  } as const;
+  const renewal = {
+    occurrence_kind: "renewal",
+    time: { kind: "date", date: "2027-03-01" },
+    renewal_deadline: utc_at,
+  } as const;
+  const earlier = {
+    ...deadline,
+    time: { kind: "instant", utc_at: "2027-02-28T09:00:00Z", zone: "Asia/Tokyo" },
+  } as const;
+  expect(contractHistoryRows([earlier, deadline])).toEqual([earlier, deadline]);
+  expect(contractHistoryRows([earlier, deadline, renewal])).toEqual([earlier, renewal]);
 });

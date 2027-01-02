@@ -174,6 +174,17 @@ pub enum Billing {
     },
 }
 
+impl Billing {
+    pub fn separate_origin(self) -> Option<LocalDate> {
+        let Self::Recurring { origin, following } = self else {
+            return None;
+        };
+        (Schedule::new(origin.date(), following.cadence()).and_then(Schedule::next)
+            != Ok(following))
+        .then_some(origin.date())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Renewal {
     None,

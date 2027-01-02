@@ -68,21 +68,18 @@ fn money(price: Option<Money>) -> String {
 pub fn plan_notice(
     r: &ContractRecord,
     day: LocalDate,
-) -> Result<(UtcDateTime, Option<UtcDateTime>), Invalid> {
+) -> Result<(UtcDateTime, Option<Time>), Invalid> {
     let zone = r.terms().zone;
-    let limit = schedule::deadlines(r, midnight(day, zone)?, midnight(tomorrow(day)?, zone)?)?
+    let limit = schedule::deadlines(r, day, tomorrow(day)?, zone)?
         .into_iter()
-        .filter_map(|o| match o.time {
-            Time::Instant { utc_at, .. } => Some(utc_at),
-            _ => None,
-        })
-        .min();
+        .map(|o| o.time)
+        .min_by_key(|t| t.instant());
     let nine = day
         .to_datetime_at_midnight()
         .checked_add(Duration::hours(9))
         .map_err(|_| Error::Date)?;
     let start = calculated_time(nine, zone)?;
-    let start = if limit.is_some_and(|at| at <= start) {
+    let start = if limit.and_then(Time::instant).is_some_and(|at| at <= start) {
         calculated_time(
             nine.checked_sub(Duration::days(1))
                 .map_err(|_| Error::Date)?,
@@ -120,14 +117,13 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
             .map_err(|_| Error::Date)?;
         Ok(calculated_time(time, zone)?)
     };
-    let trial_charge = if let Billing::Recurring {
-        origin: ChargeOrigin::First(first),
-        ..
-    } = t.plan.billing()
-    {
-        t.trial
-            .filter(|trial| tomorrow(trial.last_day) == Ok(first))
-            .map(|_| first)
+    let trial_deadline = t.trial_deadline()?;
+    let trial_charge = if let Some(trial) = t.trial {
+        let first = tomorrow(trial.last_day)?;
+        match r.forecast()?.next_charge(first)? {
+            NextCharge::Scheduled(c) if c.source == Source::First && c.on == first => Some(c),
+            _ => None,
+        }
     } else {
         None
     };
@@ -149,7 +145,7 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
                         .iter()
                         .any(|other| other.kind == K::Renewal && other.time.date(zone) == day);
                 let update = if linked { "・更新" } else { "" };
-                let trial = if trial_charge == Some(day) {
+                let trial = if trial_charge == Some(charge) {
                     "無料期間終了後の"
                 } else {
                     ""
@@ -196,16 +192,20 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
             K::CancellationScheduled => {
                 let (start, local_limit) = plan_notice(r, day)?;
                 let mut body = format!("{day} 解約手続きの予定");
-                if let Some(limit) = local_limit {
+                if let Some(limit) = local_limit.and_then(Time::instant) {
                     if limit <= now {
                         body = format!("{day} 期限を過ぎました。手続き状況を確認してください");
                     } else {
-                        body.push_str(&format!(
-                            "　解約期限 {}",
-                            LocalDateTime::from_utc(limit, &zone)
-                                .as_naive()
-                                .format("%H:%M")
-                        ));
+                        if matches!(local_limit, Some(Time::EndOfDay { .. })) {
+                            body.push_str("　解約期限は本日まで");
+                        } else {
+                            body.push_str(&format!(
+                                "　解約期限 {}",
+                                LocalDateTime::from_utc(limit, &zone)
+                                    .as_naive()
+                                    .format("%H:%M")
+                            ));
+                        }
                         if let NextCharge::Scheduled(c) = r.forecast()?.next_charge(day)? {
                             body.push_str(&format!("　{}の請求予定 {}", c.on, money(c.price)));
                         }
@@ -214,7 +214,7 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
                 ("plan", "plan", start, end, body)
             }
             K::CancellationDeadline => {
-                let Time::Instant { utc_at, .. } = row.time else {
+                let Some(utc_at) = row.time.instant() else {
                     continue;
                 };
                 if t.local_date(r.created()) >= day {
@@ -228,18 +228,13 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
                         .map_err(|_| Error::Date)?,
                     zone,
                 )?;
-                let mut body = format!("解約期限 {}", local.as_naive().format("%Y-%m-%d %H:%M"));
-                if t.trial_deadline()? == Some(utc_at) {
-                    if let Billing::Recurring {
-                        origin: ChargeOrigin::First(first),
-                        ..
-                    } = t.plan.billing()
-                    {
-                        body.push_str(&format!(
-                            "　初回 {first} {}",
-                            money(t.plan.pricing().map(|p| p.price_at_cycle(0)))
-                        ));
-                    }
+                let mut body = if matches!(row.time, Time::EndOfDay { .. }) {
+                    format!("解約期限 {day}まで")
+                } else {
+                    format!("解約期限 {}", local.as_naive().format("%Y-%m-%d %H:%M"))
+                };
+                if let Some(c) = trial_charge.filter(|_| trial_deadline == Some(utc_at)) {
+                    body.push_str(&format!("　初回 {} {}", c.on, money(c.price)));
                 }
                 ("deadline", "deadline", start, utc_at, body)
             }

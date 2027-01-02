@@ -1,6 +1,7 @@
 import { useScheduleRefresh } from "@/shared/lib/use-schedule-refresh";
 import { money, type Charge, type Detail, type Summary } from "../api/contracts-api";
-import { formatDualTimezoneLabel, utcToDateKeyInTimezone } from "@/shared/lib/datetime";
+import { deadlineDay, formatDeadline } from "../model/occurrence-display";
+import { formatDualTimezoneLabel } from "@/shared/lib/datetime";
 import { detectUserTimezone } from "@/shared/lib/timezone";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
@@ -239,18 +240,7 @@ export function Forecast({
 function Deadlines({ s, detail }: { s: Summary; detail?: Detail }) {
   const c = s.next_charge;
   const related = c.kind === "scheduled" ? c.related_deadline : null;
-  const deadlineDay = (at: string) =>
-    utcToDateKeyInTimezone(
-      s.day_ends.includes(at) ? new Date(Date.parse(at) - 1).toISOString() : at,
-      s.zone,
-    );
-  const format = (at: string) => {
-    const viewer = detectUserTimezone();
-    const exact = formatDualTimezoneLabel(at, s.zone, viewer, true);
-    if (!s.day_ends.includes(at)) return exact;
-    const last = deadlineDay(at);
-    return last + "まで" + (viewer === s.zone ? "" : "（" + exact + "）");
-  };
+  const format = (at: string) => formatDeadline(at, s.zone, s.day_ends.includes(at));
   const expired = (at: string) => Date.parse(at) <= Date.parse(s.as_of);
   const planned = s.cancel_on;
   const near =
@@ -281,7 +271,7 @@ function Deadlines({ s, detail }: { s: Summary; detail?: Detail }) {
       {planned &&
         !checkPlan &&
         [related?.at, s.renewal_deadline, s.next_deadline, elapsed].some(
-          (at) => at && planned > deadlineDay(at),
+          (at) => at && planned > deadlineDay(at, s.zone, s.day_ends.includes(at)),
         ) && <p className="text-destructive">この予定日では解約期限に間に合いません。</p>}
       {planned && (
         <div className="font-medium">

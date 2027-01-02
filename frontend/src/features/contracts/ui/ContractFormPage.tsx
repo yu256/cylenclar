@@ -16,6 +16,7 @@ import {
 import {
   buildOccurrenceDisplayGroups,
   formatOccurrenceDisplayGroupLabel,
+  contractHistoryRows,
 } from "../model/occurrence-display";
 import { actions, type Action, useRemaining, useSchedule } from "./contract-actions";
 import { FieldErrors, Field, TermsFields } from "./Fields";
@@ -77,7 +78,7 @@ function History({ detail }: { detail: Detail }) {
   }
   return (
     <div className="space-y-3">
-      {buildOccurrenceDisplayGroups(rows, {
+      {buildOccurrenceDisplayGroups(contractHistoryRows(rows), {
         getId: (r) => r.calendar_item_id,
         getContractId: (r) => r.contract_id,
         getOccurrenceKind: (r) => r.occurrence_kind,
@@ -280,6 +281,7 @@ function Editor({
   const [pendingWrite, setPendingWrite] = useState<{ id: string; conflict: boolean }>();
   const [deleted, setDeleted] = useState(false);
   const [busy, setBusy] = useState(false);
+  const locked = busy || !!pendingWrite || deleted;
   const form = useRef<HTMLFormElement>(null);
   const sequence = useRef(0);
   const today = old?.summary.local_today;
@@ -335,6 +337,7 @@ function Editor({
     warning = explain(e);
   }
   useEffect(() => {
+    if (locked || latest) return;
     const controller = new AbortController();
     const current = ++sequence.current;
     setPreview(null);
@@ -357,7 +360,7 @@ function Editor({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [key]);
+  }, [key, locked, latest]);
   useEffect(() => {
     if (busy) return;
     const name = Object.keys(fieldErrors)[0];
@@ -372,6 +375,11 @@ function Editor({
     } else form.current?.querySelector<HTMLElement>("#contract-error")?.focus();
   }, [fieldErrors, busy]);
   const path = "/contracts/" + id;
+  async function returnToDetail() {
+    setBusy(true);
+    await navigate(path, { replace: true });
+    close();
+  }
   async function checkWrite(write: { id: string; conflict: boolean }) {
     setError("保存結果を確認しています。");
     let current: Detail;
@@ -394,8 +402,7 @@ function Editor({
     setPendingWrite(undefined);
     const result = reconcile(current, old, write.id);
     if (result === "saved") {
-      await navigate(path, { replace: true });
-      close();
+      await returnToDetail();
     } else if (result === "retry" && !write.conflict) {
       setError("変更は保存されていません。入力内容を確認してもう一度保存してください。");
     } else {
@@ -440,8 +447,7 @@ function Editor({
         method: old ? "PATCH" : "POST",
         body: JSON.stringify({ ...body, write_id: writeId }),
       });
-      await navigate(path, { replace: true });
-      close();
+      await returnToDetail();
     } catch (e) {
       if (e instanceof ApiError && e.status === 422) {
         setError(explain(e));
@@ -505,7 +511,7 @@ function Editor({
               {action !== "cancel" && action !== "correct_remaining" && nextText(old.summary)}
             </p>
           )}
-          <fieldset className="contents" disabled={busy || !!pendingWrite || deleted}>
+          <fieldset className="contents" disabled={locked}>
             {action === "edit" && old?.terms.pricing?.limited.length ? (
               <p>請求基準日や料金を訂正すると、割引を最初から計算し直します。</p>
             ) : null}
@@ -582,12 +588,17 @@ function Editor({
               </Link>
             </div>
           )}
-          {old ? (
-            <Button type="button" variant="ghost" onClick={close}>
-              変更を破棄して戻る
+          {old && !deleted ? (
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => void returnToDetail()}
+            >
+              {pendingWrite ? "契約の詳細を開く" : "変更を破棄して戻る"}
             </Button>
           ) : (
-            <Link to="/contracts">一覧に戻る</Link>
+            !busy && <Link to="/contracts">一覧に戻る</Link>
           )}
         </Card>
         <aside className="space-y-4 lg:sticky lg:top-6">

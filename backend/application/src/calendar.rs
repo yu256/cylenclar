@@ -14,28 +14,31 @@ pub fn range(from: LocalDate, until: LocalDate) -> Result<(), App> {
     Ok(())
 }
 fn item(record: &ContractRecord, row: Occurrence, today: LocalDate) -> Value {
-    let renewal_deadline = if row.kind == Kind::Renewal {
-        record
-            .terms()
-            .renewal_deadline()
-            .and_then(|rule| {
-                rule.related(row.time.date(record.terms().zone), record.terms().zone)
-                    .ok()
-                    .flatten()
-            })
-            .map(|d| d.at)
-    } else {
-        None
-    };
-    let id = record.id();
     let zone = record.terms().zone;
+    let rule = record
+        .terms()
+        .renewal_deadline()
+        .filter(|_| row.kind == Kind::Renewal);
+    let renewal_deadline = rule
+        .and_then(|rule| rule.related(row.time.date(zone), zone).ok().flatten())
+        .map(|d| d.at);
+    let renewal_day_end = rule.is_some_and(|r| r.boundary == billing::Boundary::EndOfDay);
+    let id = record.id();
     let key = format!(
         "contract:{id}:{:?}:{}:{:?}",
         row.kind,
         row.time.date(zone),
         row.time.instant()
     );
-    json!({"renewal_deadline":renewal_deadline,"calendar_item_id":key,"source_type":"contract_occurrence","source_id":key,"contract_id":id,"title":record.title(),"subtitle":null,"occurrence_kind":row.kind,"visual_kind":visual_kind_for_occurrence(row.kind),"time":row.time,"timezone_id":zone,"deep_link":format!("/contracts/{id}"),"source":row.charge.map(|c|c.source),"price":row.charge.and_then(|c|c.price),"is_overdue":row.kind==Kind::CancellationScheduled&&row.time.date(zone)<today,"basis":row.basis})
+    json!({
+        "calendar_item_id": key, "source_type": "contract_occurrence", "source_id": key,
+        "contract_id": id, "title": record.title(), "subtitle": null,
+        "occurrence_kind": row.kind, "visual_kind": visual_kind_for_occurrence(row.kind),
+        "time": row.time, "timezone_id": zone, "deep_link": format!("/contracts/{id}"),
+        "source": row.charge.map(|c| c.source), "price": row.charge.and_then(|c| c.price),
+        "is_overdue": row.kind == Kind::CancellationScheduled && row.time.date(zone) < today,
+        "basis": row.basis, "renewal_deadline": renewal_deadline, "renewal_day_end": renewal_day_end,
+    })
 }
 
 pub fn for_contract(
@@ -185,8 +188,10 @@ pub async fn list<R: ContractRecordReader + EventReader>(
                 continue;
             }
             items.push((
-                match (window, o.time.instant()) {
-                    (Window::Upcoming(_), Some(at)) => LocalDate::new(at.as_utc().date_naive()),
+                match (window, o.time) {
+                    (Window::Upcoming(_), Time::Instant { utc_at, .. }) => {
+                        LocalDate::new(utc_at.as_utc().date_naive())
+                    }
                     _ => o.time.date(zone),
                 },
                 o.time.instant(),
