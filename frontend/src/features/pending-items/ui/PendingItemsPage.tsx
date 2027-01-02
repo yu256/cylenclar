@@ -1,3 +1,4 @@
+import { useScheduleRefresh } from "@/shared/lib/use-schedule-refresh";
 import { startTransition, useDeferredValue, useEffect, useState } from "react";
 import { Link, useLoaderData, useLocation, useNavigate, useRevalidator } from "react-router";
 import { AlertTriangle, CheckCheck, ListChecks } from "lucide-react";
@@ -106,7 +107,7 @@ function groupByDate(items: PendingDisplayItem[], viewerTz: string) {
 }
 
 export function PendingItemsPage() {
-  const { issues, items, days, status } = useLoaderData<PendingItemsPageData>();
+  const { next_window_at, issues, items, days, status } = useLoaderData<PendingItemsPageData>();
   const navigate = useNavigate();
   const location = useLocation();
   const revalidator = useRevalidator();
@@ -118,6 +119,7 @@ export function PendingItemsPage() {
   const deferredSearchText = useDeferredValue(searchText);
 
   const viewerTz = detectUserTimezone();
+  useScheduleRefresh([viewerTz], [next_window_at, ...items.map((item) => item.time.utc_at)]);
   const displayItems = buildPendingDisplayItems(items);
   const selectedIdSet = new Set(selectedIds);
   const isBusy = isSubmitting || revalidator.state !== "idle";

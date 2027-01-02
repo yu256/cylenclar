@@ -50,7 +50,7 @@ export type Charge = {
   on: string;
   source: "first" | "recurring" | "once" | "settlement";
   price: Money | null;
-  related_deadline?: { basis: "trial" | "renewal"; at: string } | null;
+  related_deadline?: { basis: "trial" | "renewal"; at: string; show_from: string } | null;
   replaces_on?: string;
   notice_due?: boolean;
 };
@@ -70,7 +70,7 @@ export type Summary = {
     | { kind: "unconfirmed"; settlement: Charge | null }
     | { kind: "paused" | "unspecified" | "none" };
   next_renewal: string | null;
-  next_price_change: Charge | null;
+  next_price_change: (Charge & { cadence: Cadence }) | null;
   day_ends: string[];
   next_deadline: string | null;
   renewal_deadline: string | null;

@@ -28,7 +28,7 @@ import {
 } from "../model/occurrence-display";
 import { actions, type Action, useRemaining, useSchedule } from "./contract-actions";
 import { FieldErrors, Field, TermsFields } from "./Fields";
-import { Forecast, nextText, useRefresh, changeText, remainingText } from "./Forecast";
+import { Forecast, cadenceText, nextText, useRefresh, changeText, remainingText } from "./Forecast";
 import { ApiError, requestJson } from "@/shared/lib/http";
 import { Button } from "@/shared/ui/button";
 import { Card } from "@/shared/ui/card";
@@ -217,13 +217,7 @@ function ContractScreen({ record, date }: { record: Detail | null; date: string 
           {record.terms.billing.kind === "recurring" && (
             <>
               <p>
-                {record.terms.billing.following.cadence.every}
-                {
-                  { months: "か月", days: "日", weeks: "週", years: "年" }[
-                    record.terms.billing.following.cadence.kind
-                  ]
-                }
-                ごと　{s.zone}
+                {cadenceText(record.terms.billing.following.cadence)}　{s.zone}
               </p>
               <label className="flex items-center justify-between gap-3">
                 この契約の定期請求を知らせる

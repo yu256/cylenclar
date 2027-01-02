@@ -2113,6 +2113,57 @@ fn monthly(id: ContractId) -> serde_json::Value {
     json!({"id":id,"command":{"kind":"create","title":"動画","terms":{"zone":"Asia/Tokyo","billing":{"kind":"recurring","origin":{"kind":"known_charge","on":"2027-02-28"},"following":{"cadence":{"kind":"months","day":30,"every":1}}},"renewal":{"kind":"with_billing"},"pricing":{"limited":[{"cycles":2,"price":{"currency":"JPY","amount":"500"}}],"ongoing":{"currency":"JPY","amount":"980"}},"deadline":{"kind":"before_renewal","days":1,"time":"18:00:00"}}}})
 }
 #[tokio::test]
+async fn empty_upcoming_window_advances_at_the_contract_midnight() {
+    let repo = MemoryRepository::default();
+    let owner = UserId::new();
+    let before = fixed_clock("2027-02-20T14:59:59Z").now();
+    contracts::execute(
+        &repo,
+        owner,
+        None,
+        monthly(ContractId::new()),
+        before,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let empty = calendar::list(&repo, owner, before, Window::Upcoming(7))
+        .await
+        .unwrap();
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["next_window_at"], "2027-02-20T15:00:00Z");
+    let midnight = serde_json::from_value(empty["next_window_at"].clone()).unwrap();
+    let updated = calendar::list(&repo, owner, midnight, Window::Upcoming(7))
+        .await
+        .unwrap();
+    assert_eq!(
+        updated["items"][0]["occurrence_kind"],
+        "cancellation_deadline"
+    );
+    assert_eq!(updated["next_window_at"], "2027-02-21T15:00:00Z");
+}
+
+#[test]
+fn deadline_display_and_notice_start_together_across_daylight_saving_time() {
+    let id = ContractId::new();
+    let now = fixed_clock("2027-03-11T22:59:59Z").now();
+    let mut input = monthly(id);
+    let terms = &mut input["command"]["terms"];
+    terms["zone"] = json!("America/New_York");
+    terms["billing"]["origin"]["on"] = json!("2027-03-15");
+    terms["billing"]["following"]["cadence"]["day"] = json!(15);
+    let record = contracts::candidate(UserId::new(), id, None, &input, now, false).unwrap();
+    let summary = contracts::summary(&record, now).unwrap();
+    let notices = notices::candidates(&record, now).unwrap();
+    let notice = notices.iter().find(|n| n.kind == "deadline").unwrap();
+    let deadline = &summary["next_charge"]["related_deadline"];
+    assert_eq!(deadline["at"], "2027-03-14T22:00:00Z");
+    assert_eq!(deadline["show_from"], "2027-03-11T23:00:00Z");
+    assert_eq!(deadline["show_from"], json!(notice.start));
+}
+
+#[tokio::test]
 async fn preview_and_save_share_dates_without_projecting_or_sending() {
     let repo = MemoryRepository::default();
     let owner = UserId::new();

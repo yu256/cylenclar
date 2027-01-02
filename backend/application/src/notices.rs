@@ -65,6 +65,16 @@ fn money(price: Option<Money>) -> String {
         |p| format!("{} {}", p.amount, p.currency.as_str()),
     )
 }
+pub(crate) fn deadline_start(
+    local: LocalDateTime,
+    zone: TimezoneId,
+) -> Result<UtcDateTime, Invalid> {
+    let start = local
+        .checked_sub(Duration::days(3))
+        .map_err(|_| Error::Date)?;
+    Ok(calculated_time(start, zone)?)
+}
+
 pub fn plan_notice(
     r: &ContractRecord,
     day: LocalDate,
@@ -233,12 +243,7 @@ pub fn candidates(r: &ContractRecord, now: UtcDateTime) -> Result<Vec<Notice>, I
                 }
                 let local = LocalDateTime::from_utc(utc_at, &zone);
                 subject = format!("{local}:{zone}");
-                let start = calculated_time(
-                    local
-                        .checked_sub(Duration::days(3))
-                        .map_err(|_| Error::Date)?,
-                    zone,
-                )?;
+                let start = deadline_start(local, zone)?;
                 let mut body = if matches!(row.time, Time::EndOfDay { .. }) {
                     format!("解約期限 {day}まで")
                 } else {

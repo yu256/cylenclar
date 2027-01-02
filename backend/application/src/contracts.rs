@@ -236,15 +236,19 @@ pub fn related(record: &ContractRecord, charge: Charge) -> Result<Value, Invalid
     if record.state().cancellation().is_some() {
         return Ok(Value::Null);
     }
+    let deadline = |basis: &str, at| {
+        let start = crate::notices::deadline_start(LocalDateTime::from_utc(at, &t.zone), t.zone)?;
+        Ok(json!({"basis":basis,"at":at,"show_from":start}))
+    };
     if charge.source == Source::First && t.trial.is_some_and(|trial| trial.last_day < charge.on) {
         if let Some(at) = t.trial_deadline()? {
-            return Ok(json!({"basis":"trial","at":at}));
+            return deadline("trial", at);
         }
     }
     if charge.source == Source::Recurring && t.plan.renewal() == Renewal::WithBilling {
         if let Some(rule) = t.renewal_deadline() {
             if let Some(d) = rule.related(charge.on, t.zone)? {
-                return Ok(json!({"basis":"renewal","at":d.at}));
+                return deadline("renewal", d.at);
             }
         }
     }
@@ -266,6 +270,13 @@ pub fn summary(record: &ContractRecord, now: UtcDateTime) -> Result<Value, Inval
         NextCharge::Unspecified => json!({"kind":"unspecified"}),
         NextCharge::Paused => json!({"kind":"paused"}),
         NextCharge::Finished => json!({"kind":"none"}),
+    };
+    let price_change = match (f.next_price_change(today)?, t.plan.billing()) {
+        (Some(c), Billing::Recurring { following, .. }) => Some(json!({
+            "on": c.on, "source": c.source, "price": c.price,
+            "cadence": Period::from(following.cadence())
+        })),
+        _ => None,
     };
     let renewal = f.next_renewal(today)?;
     let mut deadlines = Vec::new();
@@ -328,7 +339,7 @@ pub fn summary(record: &ContractRecord, now: UtcDateTime) -> Result<Value, Inval
         "local_today": today,
         "zone": t.zone,
         "next_charge": next,
-        "next_price_change": f.next_price_change(today)?,
+        "next_price_change": price_change,
         "next_renewal": renewal,
         "renewal_deadline": renewal_limit,
         "next_deadline": deadlines.into_iter().filter(|at| *at > now).min(),

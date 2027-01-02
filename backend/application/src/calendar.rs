@@ -1,6 +1,6 @@
 use crate::{
     labels::*,
-    schedule::{occurrences, shift, Occurrence, Time},
+    schedule::{midnight, occurrences, shift, Occurrence, Time},
     ApplicationError as App, ContractRecordReader, EventReader, PendingItemStatusFilter,
     ViewActionState,
 };
@@ -107,6 +107,13 @@ pub async fn list<R: ContractRecordReader + EventReader>(
         },
         repo.list_contract_records(owner)
     );
+    // Rows outside the current window cannot tell the client when they will enter it.
+    let mut next_window_at: Option<UtcDateTime> = None;
+    let mut consider = |at: UtcDateTime| {
+        if at > now && next_window_at.is_none_or(|next| at < next) {
+            next_window_at = Some(at);
+        }
+    };
     for event in events? {
         let zone = event.timezone_id;
         let at = event.local_at.to_utc(&zone)?;
@@ -120,7 +127,9 @@ pub async fn list<R: ContractRecordReader + EventReader>(
                 date
             }
             Window::Upcoming(days) => {
-                if at < now || at.as_utc() >= now.as_utc() + Duration::days(days.into()) {
+                let enters = UtcDateTime::new(at.as_utc() - Duration::days(days.into()));
+                consider(enters);
+                if at < now || enters >= now {
                     continue;
                 }
                 LocalDate::new(at.as_utc().date_naive())
@@ -130,11 +139,22 @@ pub async fn list<R: ContractRecordReader + EventReader>(
                 behind,
                 ahead,
             } => {
-                if (status == PendingItemStatusFilter::Pending && !event.action_state.is_pending())
-                    || behind.is_some_and(|d| at.as_utc() < now.as_utc() - Duration::days(d.into()))
-                    || ahead.is_some_and(|d| at.as_utc() > now.as_utc() + Duration::days(d.into()))
-                {
+                if status == PendingItemStatusFilter::Pending && !event.action_state.is_pending() {
                     continue;
+                }
+                if let Some(days) = ahead {
+                    let enters = UtcDateTime::new(at.as_utc() - Duration::days(days.into()));
+                    consider(enters);
+                    if enters > now {
+                        continue;
+                    }
+                }
+                if let Some(days) = behind {
+                    let exits = UtcDateTime::new(at.as_utc() + Duration::days(days.into()));
+                    consider(exits);
+                    if exits < now {
+                        continue;
+                    }
                 }
                 LocalDate::new(at.as_utc().date_naive())
             }
@@ -156,15 +176,22 @@ pub async fn list<R: ContractRecordReader + EventReader>(
             Window::Calendar { zone, .. } => zone,
             _ => r.terms().zone,
         };
+        let next_day = || {
+            shift(today, 1)
+                .and_then(|day| midnight(day, zone))
+                .map_err(|_| App::Corrupt)
+        };
         let result = match window {
             Window::Calendar { from, until, .. } => occurrences(&r, from, until, zone),
             Window::Upcoming(days) => {
+                consider(next_day()?);
                 shift(today, days.into()).and_then(|end| occurrences(&r, today, end, zone))
             }
             Window::Pending { behind, ahead, .. } => {
                 let Some(date) = r.state().planned() else {
                     continue;
                 };
+                consider(next_day()?);
                 let diff = (date.as_naive() - today.as_naive()).num_days();
                 if behind.is_some_and(|d| diff < -i64::from(d))
                     || ahead.is_some_and(|d| diff > i64::from(d))
@@ -202,5 +229,10 @@ pub async fn list<R: ContractRecordReader + EventReader>(
         }
     }
     items.sort_by(|a, b| (&a.0, &a.1, &a.2, a.3).cmp(&(&b.0, &b.1, &b.2, b.3)));
-    Ok(json!({"items":items.into_iter().map(|(_,_,_,_,v)|v).collect::<Vec<_>>(),"issues":issues}))
+    let mut data =
+        json!({"items":items.into_iter().map(|(_,_,_,_,v)|v).collect::<Vec<_>>(),"issues":issues});
+    if !matches!(window, Window::Calendar { .. }) {
+        data["next_window_at"] = json!(next_window_at);
+    }
+    Ok(data)
 }

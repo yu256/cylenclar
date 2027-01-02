@@ -1,5 +1,4 @@
-import type { Collection } from "@/features/contracts";
-import type { CalendarItem } from "@/features/calendar";
+import type { CalendarItem, CalendarWindow } from "@/features/calendar";
 import type { LoaderFunctionArgs } from "react-router";
 
 import type { EventActionState } from "@/features/events";
@@ -9,9 +8,7 @@ export type PendingItem = CalendarItem;
 export type PendingItemsDayRange = "7" | "30" | "all";
 export type PendingItemsStatus = "pending" | "all";
 
-export type PendingItemsPageData = {
-  items: PendingItem[];
-  issues: Collection<PendingItem>["issues"];
+export type PendingItemsPageData = CalendarWindow & {
   days: PendingItemsDayRange;
   status: PendingItemsStatus;
 };
@@ -60,7 +57,7 @@ export async function pendingItemsPageLoader({
   const status: PendingItemsStatus = statusParam === "all" ? "all" : "pending";
   const query = buildPendingItemsQuery(days, status);
 
-  const result = await requestJson<Collection<PendingItem>>(withQuery("/pending-items", query), {
+  const result = await requestJson<CalendarWindow>(withQuery("/pending-items", query), {
     signal: request.signal,
   });
 

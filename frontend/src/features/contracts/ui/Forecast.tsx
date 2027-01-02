@@ -1,5 +1,5 @@
 import { useScheduleRefresh } from "@/shared/lib/use-schedule-refresh";
-import { money, type Charge, type Detail, type Summary } from "../api/contracts-api";
+import { money, type Cadence, type Charge, type Detail, type Summary } from "../api/contracts-api";
 import { deadlineDay, formatDeadline } from "../model/occurrence-display";
 import { formatDualTimezoneLabel } from "@/shared/lib/datetime";
 import { detectUserTimezone } from "@/shared/lib/timezone";
@@ -14,11 +14,25 @@ export function useRefresh(summaries: Summary[], enabled = true) {
       s.renewal_deadline,
       s.plan_deadline,
       s.plan_notice,
+      s.next_charge.kind === "scheduled" ? s.next_charge.related_deadline?.show_from : null,
       s.next_charge.kind === "scheduled" ? s.next_charge.related_deadline?.at : null,
     ]),
     enabled,
   );
 }
+export function cadenceText({ kind, every }: Cadence) {
+  const unit = { months: "か月", days: "日", weeks: "週", years: "年" }[kind];
+  return every + unit + "ごと";
+}
+
+function changeRate({ cadence, price }: Charge & { cadence: Cadence }) {
+  const interval =
+    cadence.every === 1
+      ? { months: "月額", years: "年額", weeks: "毎週", days: "毎日" }[cadence.kind]
+      : cadenceText(cadence) + "に";
+  return interval + money(price);
+}
+
 export const sourceLabel = {
   first: "初回請求",
   recurring: "定期請求",
@@ -160,7 +174,7 @@ export function Forecast({
       <Deadlines s={s} detail={detail} />
       {s.next_price_change && (
         <p>
-          {s.next_price_change.on}から {money(s.next_price_change.price)}
+          {s.next_price_change.on}から {changeRate(s.next_price_change)}
         </p>
       )}
       {s.service_end && <p>最終利用日　{s.service_end}</p>}
@@ -244,8 +258,7 @@ function Deadlines({ s, detail }: { s: Summary; detail?: Detail }) {
   const expired = (at: string) => Date.parse(at) <= Date.parse(s.as_of);
   const planned = s.cancel_on;
   const near =
-    related &&
-    (detail || s.cancel_on || Date.parse(related.at) - Date.parse(s.as_of) <= 3 * 86400000);
+    related && (detail || s.cancel_on || Date.parse(s.as_of) >= Date.parse(related.show_from));
   const elapsed = s.elapsed_deadline;
   const checkPlan =
     planned && (planned < s.local_today || (s.plan_deadline && expired(s.plan_deadline)));

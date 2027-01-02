@@ -49,6 +49,8 @@ export type CalendarItem = {
   deep_link: string;
 };
 
+export type CalendarWindow = Collection<CalendarItem> & { next_window_at: string | null };
+
 export type CalendarPageData = {
   items: CalendarItem[];
   issues: Collection<CalendarItem>["issues"];
